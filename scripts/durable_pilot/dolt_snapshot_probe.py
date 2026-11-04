@@ -17,11 +17,13 @@ ket store and the installed dolt, and records which of these hold:
   history_kept    after the heal, AS OF the checkpoint is unchanged (history
                   was not rewritten by the heal)
 
-A second check, `publication_sequence`, runs the frozen d92296f order on a
-fresh store: put fixed node bytes, `rebuild-projection`, `verify-projection`
-clean, explicit `dolt add -A && dolt commit`. Expected per the contract: the
-explicit commit succeeds and is a distinct checkpoint made after
-verification. It also records whether `--allow-empty` provides one.
+Two publication checks run on fresh stores. `publication_sequence_d92296f`
+records finding 1078: in the frozen order (put fixed node bytes,
+`rebuild-projection`, clean `verify-projection`, `dolt add -A && dolt
+commit`), the plain commit fails because the rebuild already committed.
+`publication_sequence_c1` checks the sequence coordinator decision C1
+(7724c54) requires instead: `dolt commit --allow-empty` exits 0, its HEAD
+differs from the rebuild commit, and AS OF that commit contains the node.
 
 Also recorded, not judged: whether `rebuild-projection` itself advances Dolt
 HEAD (the protocol's "incidental checkpoint"), and its commit message, so
@@ -125,8 +127,8 @@ def probe(s):
     return obs, notes
 
 
-def publication_sequence(s):
-    """The frozen order, with the explicit checkpoint's real exit status."""
+def _publish_fixed_node(s):
+    """Put fixed node bytes, rebuild, verify. Returns (node_cid, rebuild_head, clean)."""
     content = subprocess.run(
         [s.ket, "put", "-"], input="fixture-input", cwd=s.root, capture_output=True, text=True
     ).stdout
@@ -136,26 +138,49 @@ def publication_sequence(s):
         '"parents":[],"timestamp":"2026-11-04T00:00:00Z"}' % content_cid
     )
     (s.root / "node.json").write_text(node)
-    s.ket_run("put", "node.json")
+    put = s.ket_run("put", "node.json").stdout
+    node_cid = next(w for w in put.split() if len(w) == 64)
     s.ket_run("rebuild-projection")
-    rebuild_head = s.head()
-    verified = s.verify_clean()
+    return node_cid, s.head(), s.verify_clean()
+
+
+def publication_sequence_d92296f(s):
+    """Regression record of finding 1078: the frozen order's plain commit fails.
+
+    Kept so the reason for C1 stays reproducible. Expected: the plain commit
+    exits non-zero and HEAD is still the pre-verification rebuild commit.
+    """
+    _, rebuild_head, verified = _publish_fixed_node(s)
     s.dolt("add", "-A")
-    explicit = s.dolt("commit", "-m", "qkl1 publication checkpoint", check=False)
-    after_explicit = s.head()
-    empty = s.dolt("commit", "--allow-empty", "-m", "qkl1 publication checkpoint", check=False)
-    after_empty = s.head()
+    plain = s.dolt("commit", "-m", "qkl1 publication checkpoint", check=False)
     obs = {
         "verified_before_checkpoint": verified,
-        "explicit_commit_succeeds": explicit.returncode == 0,
-        "explicit_commit_is_new_head": after_explicit != rebuild_head,
+        "plain_commit_fails": plain.returncode != 0,
+        "head_still_rebuild_commit": s.head() == rebuild_head,
     }
-    notes = {
-        "explicit_commit_output": (explicit.stdout + explicit.stderr).strip()[-200:],
-        "allow_empty_exit": empty.returncode,
-        "allow_empty_is_new_head": after_empty != rebuild_head,
+    return obs, {"plain_commit_output": (plain.stdout + plain.stderr).strip()[-200:]}
+
+
+def publication_sequence_c1(s):
+    """Coordinator decision C1 (7724c54): the sequence adapters must follow.
+
+    put fixed bytes -> rebuild-projection -> verify clean -> dolt add -A ->
+    dolt commit --allow-empty -m qkl1-publication (rc 0) -> HEAD differs from
+    the rebuild commit -> AS OF that exact commit contains the node.
+    """
+    node_cid, rebuild_head, verified = _publish_fixed_node(s)
+    add = s.dolt("add", "-A", check=False)
+    commit = s.dolt("commit", "--allow-empty", "-m", "qkl1-publication", check=False)
+    ckpt = s.head()
+    as_of = s.sql_cids(f"SELECT cid FROM dag_nodes AS OF '{ckpt}' ORDER BY cid")
+    obs = {
+        "verified_before_checkpoint": verified,
+        "add_rc0": add.returncode == 0,
+        "commit_rc0": commit.returncode == 0,
+        "checkpoint_distinct_from_rebuild": ckpt != rebuild_head,
+        "as_of_contains_node": node_cid in as_of,
     }
-    return obs, notes
+    return obs, {"checkpoint": ckpt, "rebuild_head": rebuild_head}
 
 
 def main():
@@ -169,7 +194,12 @@ def main():
         sys.exit("dolt not found")
     version = subprocess.run([args.dolt, "version"], capture_output=True, text=True).stdout.strip()
     results = []
-    for name, fn in (("snapshot", probe), ("publication_sequence", publication_sequence)):
+    cases = (
+        ("snapshot", probe),
+        ("publication_sequence_d92296f", publication_sequence_d92296f),
+        ("publication_sequence_c1", publication_sequence_c1),
+    )
+    for name, fn in cases:
         s = Store(os.path.abspath(args.ket), args.dolt, args.workdir)
         try:
             obs, notes = fn(s)

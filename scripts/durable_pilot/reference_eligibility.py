@@ -31,11 +31,20 @@ def gate_status(gate, original_context):
     return gate["verdict"]
 
 
+REQUIRED_GATE_ROLES = ("quod_evidence", "calibration")
+
+
+def cardinality_ok(gates):
+    """C1 (7724c54): exactly one required gate per required role, no extras."""
+    roles = sorted(g.get("role") for g in gates if g.get("required", True))
+    return roles == sorted(REQUIRED_GATE_ROLES)
+
+
 def domain(gates, original_context):
     statuses = [gate_status(g, original_context) for g in gates if g.get("required", True)]
     if "fail" in statuses:
         return "fail"
-    if "unknown" in statuses or not statuses:
+    if "unknown" in statuses or not cardinality_ok(gates):
         return "unknown"
     return "pass"
 
@@ -57,8 +66,10 @@ def evaluate(case):
     required_gates = [g for g in case["gates"] if g.get("required", True)]
     if any(gate_status(g, ctx) == "fail" for g in required_gates):
         e = "blocked"
-    elif any(i["required"] and i["integrity"] != "verified" for i in case["inputs"]) or any(
-        gate_status(g, ctx) == "unknown" for g in required_gates
+    elif (
+        any(i["required"] and i["integrity"] != "verified" for i in case["inputs"])
+        or any(gate_status(g, ctx) == "unknown" for g in required_gates)
+        or not cardinality_ok(case["gates"])
     ):
         e = "unknown"
     elif case["execution"] != "completed":
@@ -70,8 +81,8 @@ def evaluate(case):
     return {"domain": d, "eligibility": e}
 
 
-def _gate(verdict="pass", verified=True, context="c1"):
-    return {"required": True, "verified": verified, "context": context, "verdict": verdict}
+def _gate(verdict="pass", verified=True, context="c1", role=None):
+    return {"required": True, "verified": verified, "context": context, "verdict": verdict, "role": role}
 
 
 def _case(**kw):
@@ -84,6 +95,11 @@ def _case(**kw):
         "gates": [_gate(), _gate()],
     }
     base.update(kw)
+    # Gates given without a role take the required roles in order, so most
+    # cases read as "quod gate, calibration gate".
+    for g, role in zip(base["gates"], REQUIRED_GATE_ROLES):
+        if g["role"] is None:
+            g["role"] = role
     return base
 
 
@@ -147,16 +163,33 @@ CONTRACT_CASES = {
     ),
 }
 
-# Known divergence, recorded rather than resolved here: with no gates at all
-# this reading gives domain `unknown` (nothing was checked), while the
-# checker's aggregate([]) gives `pass`. The schema requires exactly one quod
-# and one calibration gate, so valid documents cannot reach it.
-EDGE_NO_GATES = (_case(gates=[]), "unknown", "unknown")
+# C1 cardinality cases. Before C1 the no-gates case was a recorded
+# divergence: this reading gave unknown, the d92296f checker's aggregate([])
+# gave pass. C1 resolves it in favour of unknown for every malformed set.
+C1_CASES = {
+    "no_gates": (_case(gates=[]), "unknown", "unknown"),
+    "calibration_gate_missing": (_case(gates=[_gate()]), "unknown", "unknown"),
+    "duplicate_quod_gate": (
+        _case(gates=[_gate(), _gate(role="quod_evidence"), _gate(role="calibration")]),
+        "unknown",
+        "unknown",
+    ),
+    "two_quod_no_calibration": (
+        _case(gates=[_gate(role="quod_evidence"), _gate(role="quod_evidence")]),
+        "unknown",
+        "unknown",
+    ),
+    "malformed_set_with_verified_fail_still_blocks": (
+        _case(gates=[_gate("fail")]),
+        "fail",
+        "blocked",
+    ),
+}
 
 
 def self_test():
     bad = []
-    for name, (case, want_domain, want_elig) in {**CASES, **CONTRACT_CASES}.items():
+    for name, (case, want_domain, want_elig) in {**CASES, **CONTRACT_CASES, **C1_CASES}.items():
         got = evaluate(case)
         if got != {"domain": want_domain, "eligibility": want_elig}:
             bad.append((name, got))
@@ -175,7 +208,7 @@ if __name__ == "__main__":
                 "own_cases": len(CASES),
                 "contract_cases": len(CONTRACT_CASES),
                 "disagreements": bad,
-                "known_divergence": {"no_gates": {"this_reading": "unknown", "contract_checker": "pass"}},
+                "c1_cases": len(C1_CASES),
             },
             indent=2,
         )

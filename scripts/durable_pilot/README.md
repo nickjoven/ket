@@ -46,6 +46,12 @@ hook and recover in a new process:
 python3 -I scripts/durable_pilot/provider_cases.py
 ```
 
+## `run_all.py`
+
+Runs every suite and writes `docs/durable-pilot/evaluation.json`. The output
+is deterministic: run-varying values are left out. `docs/durable-pilot/report.md`
+explains the results.
+
 Cases still to come depend on the coordinator's frozen schema and the two
 adapters:
 - quod attempt boundaries (before outcome, and after outcome but before the
