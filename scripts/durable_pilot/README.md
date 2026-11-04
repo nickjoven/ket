@@ -20,6 +20,13 @@ The script needs a real `dolt` on `PATH` (or `--dolt`). It prints JSON with a
 verdict per case. Expectations follow the qkl1 contract, so a `finding` is a
 gap the pilot must design around.
 
+## `dolt_snapshot_probe.py`
+
+Tests real Dolt syntax before the receipt relies on it: an explicit
+checkpoint commit, `AS OF '<hash>'`, `dolt_diff_dag_nodes`,
+`dolt_history_dag_nodes`, and projection tamper detection and heal, with
+history left intact. Verified on dolt 2.1.10.
+
 Cases still to come depend on the coordinator's frozen schema and the two
 adapters:
 - quod attempt boundaries (before outcome, and after outcome but before the
