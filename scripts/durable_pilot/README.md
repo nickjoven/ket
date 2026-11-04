@@ -33,4 +33,5 @@ adapters:
   acknowledgement);
 - fake-provider idempotency;
 - eligibility changes (gate, pin, split, missing metrics, corrupt artifact);
-- Dolt receipt and snapshot checks.
+- Dolt receipt checks against the frozen receipt schema (the snapshot syntax
+  itself is covered by `dolt_snapshot_probe.py`).
