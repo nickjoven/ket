@@ -27,11 +27,29 @@ checkpoint commit, `AS OF '<hash>'`, `dolt_diff_dag_nodes`,
 `dolt_history_dag_nodes`, and projection tamper detection and heal, with
 history left intact. Verified on dolt 2.1.10.
 
+## `fake_provider.py` and `provider_cases.py`
+
+These implement the frozen contract's `FakeProvider` (`send`, `reconcile`,
+requests and effects logged separately, hooks `before_send` and
+`after_effect_before_reply`), plus a reference `DurableClient` with a
+hash-chained attempt journal. The cases crash the process for real at each
+hook and recover in a new process:
+- an idempotent retry produces one effect from two requests;
+- without idempotency, reconciliation finds the effect and reuses it, or
+  finds nothing and starts a new explicit attempt;
+- a down provider leaves the attempt `reconciliation_required`, never
+  successful;
+- the same key with a different payload fails;
+- a blind retry is the negative control: it duplicates the effect.
+
+```sh
+python3 -I scripts/durable_pilot/provider_cases.py
+```
+
 Cases still to come depend on the coordinator's frozen schema and the two
 adapters:
 - quod attempt boundaries (before outcome, and after outcome but before the
   acknowledgement);
-- fake-provider idempotency;
 - eligibility changes (gate, pin, split, missing metrics, corrupt artifact);
 - Dolt receipt checks against the frozen receipt schema (the snapshot syntax
   itself is covered by `dolt_snapshot_probe.py`).
