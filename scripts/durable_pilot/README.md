@@ -77,3 +77,19 @@ is deterministic: run-varying values are left out. `docs/durable-pilot/report.md
 explains the results. With `--lemma-src`, `--transfer`, `--lemma-head` and
 `--quod-head`, it also runs the lemma cross-check and records the adapter
 module's and transfer's SHA-256 under `adapters_covered`.
+
+## `verify_notebook.py` and `docs/durable-pilot/verify.ipynb`
+
+A notebook that re-derives the claims that are hardest to check by reading:
+the delivery's provenance from the bus bundle down to the tested bytes; the
+lemma policy finding (L1), with a counterfactual one-line fix that restores
+`blocked`; a real SIGKILL restart read straight from the adapter's journal;
+ket's crash window; and the C1 Dolt checkpoint. Each check prints `PASS` or
+`FAIL`. Jupyter is optional:
+
+```sh
+python3 -P scripts/durable_pilot/verify_notebook.py --execute   # rebuild, run, store outputs
+```
+
+Paths default to where this session unpacked the delivery. Override them with
+`QKL1_KET`, `QKL1_LEMMA_SRC`, `QKL1_TRANSFER` and `QKL1_BUNDLE`.
