@@ -30,12 +30,12 @@ CELLS = [
 Each section below re-derives one claim from `docs/durable-pilot/report.md`
 from raw bytes and real processes, rather than from the harness's summary
 verdicts. Every check prints `PASS` or `FAIL`, and the last cell collects
-them. For a **finding**, `PASS` means *the defect reproduced*.
+them. For a **finding**, `PASS` means *the defect reproduced*. L1 now checks the fix and retains the old source as a negative control.
 
 | Section | Claim |
 |---|---|
 | 1 | The adapter code and fixture under test are the bytes that were announced on the bus. |
-| 2 | **L1:** in lemma `assess()`, asking about another policy hides a verified gate failure (blocked becomes unknown). The one-line counterfactual fix restores `blocked`. |
+| 2 | **L1 regression:** final adapter preserves `blocked` across requested-policy changes; the delivered baseline reproduces the old defect. |
 | 3 | A real SIGKILL after a stored outcome resumes without recomputing it, and gives the uninterrupted run's outputs. |
 | 4 | **ket finding:** a crash between CAS and the SQL projection leaves an unlogged node, and a retry makes a second node. A failed projection exits 0. |
 | 5 | **C1:** after `rebuild-projection`, a plain `dolt commit` fails; `--allow-empty` gives a distinct checkpoint whose `AS OF` holds the node. |
@@ -59,12 +59,12 @@ def find_repo():
     raise RuntimeError("run inside the ket worktree, or set QKL1_REPO")
 
 REPO = find_repo()
-# Defaults are where the reviewing session unpacked the delivery.
-SCRATCH = Path("/tmp/claude-1000/-home-nick/d5878264-e765-451f-874d-14809e4a0d62/scratchpad/lemma-v1")
+# Defaults use the imported final closeout; override QKL1_CLOSEOUT as needed.
+SCRATCH = Path(os.environ.get("QKL1_CLOSEOUT", Path.home() / "handoff/in/qkl1-final-closeout"))
 KET = Path(os.environ.get("QKL1_KET", REPO / "target/debug/ket")).resolve()
-LEMMA_SRC = Path(os.environ.get("QKL1_LEMMA_SRC", SCRATCH / "src/lemma/src")).resolve()
-TRANSFER = Path(os.environ.get("QKL1_TRANSFER", SCRATCH / "delivery/fixture-transfer.json")).resolve()
-BUNDLE = Path(os.environ.get("QKL1_BUNDLE", SCRATCH / "bundle.json")).resolve()
+LEMMA_SRC = Path(os.environ.get("QKL1_LEMMA_SRC", SCRATCH / "lemma/src")).resolve()
+TRANSFER = Path(os.environ.get("QKL1_TRANSFER", SCRATCH / "archive/fixture-transfer.json")).resolve()
+BUNDLE = Path(os.environ.get("QKL1_BUNDLE", SCRATCH / "closeout.bundle.json")).resolve()
 DOLT = shutil.which("dolt")
 
 for name, p in [("ket", KET), ("lemma src", LEMMA_SRC / "lemma/run_manifest.py"),
@@ -87,51 +87,42 @@ def sha256(b):
 """),
     ("markdown", r"""## 1. Provenance: these are the announced bytes
 
-LEMMA announced its delivery at bus seq 1165: a ket bundle of 115827 bytes
-with SHA-256 `25f84a3e…`, whose packet carries `delivery.tar.gz`. The chain
-checked here is: bundle hash → import into a fresh ket store → the tar blob's
-CID → the tar's `fixture-transfer.json` and `lemma.patch` → the module and
-transfer this notebook tests. If the bus bundle isn't available, only the
-last link (the hashes recorded in `evaluation.json`) is checked.
+The complete closeout transfer announced at seq 1306/1309 is verified by its
+SHA-256, imported into a fresh store, and unpacked by CID. Its full patch must
+match the tested module and tests. Reversing its delta must recover the recorded
+164567b module hash; reapplying it must recover the tested final module.
 """),
-    ("code", r"""ANNOUNCED_BUNDLE = "25f84a3e276caa9204111e737ece1fd6913c83f50c6f525ae746bd59d0147f85"
-PACKET = "67dbd05a016f2f732c67e63619927cb95e97d7e8b9f4e7e3a9f0bf7479b0513a"
-TAR_CID = "75d396cc749d53be637e33cbb39fd84d703e23f69df0a14c2872681e03ec33a7"
-
+    ("code", r"""ANNOUNCED_BUNDLE = "30940334b1c1d17af5fba90b020b47d6202886691ec8f958ed46c106e42409e2"
+PACKET = "225e1c3729edf5d6f81307eec3fb157d084505ad7e0f7b68f5fa29b4487f9b4b"
+TAR_CID = "a9ffb5a7cbdb19d9433a155673d5edaf15135559fde32b4bd5e8af00be1c112f"
 module_bytes = (LEMMA_SRC / "lemma/run_manifest.py").read_bytes()
 transfer_bytes = TRANSFER.read_bytes()
-recorded = json.loads((REPO / "docs/durable-pilot/evaluation.json").read_text())["adapters_covered"][0]
-check("module matches evaluation.json", sha256(module_bytes) == recorded["module_sha256"], recorded["commit"])
-check("transfer matches evaluation.json", sha256(transfer_bytes) == recorded["quod_transfer_sha256"],
-      recorded["quod_producer_commit"])
-
-if BUNDLE.exists():
-    raw = BUNDLE.read_bytes()
-    check("bundle matches bus announcement", sha256(raw) == ANNOUNCED_BUNDLE, f"{len(raw)} bytes")
-    home = WORK / "provenance"
-    subprocess.run([KET, "init", "--home", home], check=True, capture_output=True)
-    print(subprocess.run([KET, "--home", home, "import", BUNDLE], capture_output=True, text=True).stdout.strip())
-    packet = json.loads(subprocess.run([KET, "--home", home, "get", PACKET], capture_output=True, check=True).stdout)
-    print("packet node output:", packet["output_cid"])
-    tar_bytes = subprocess.run([KET, "--home", home, "get", TAR_CID], capture_output=True, check=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tar:
-        names = tar.getnames()
-        inner_transfer = tar.extractfile("fixture-transfer.json").read()
-        patch = tar.extractfile("lemma.patch").read()
-    print("tar members:", names)
-    check("tested transfer is the delivered one", inner_transfer == transfer_bytes)
-    # The patch only adds files, so re-applying it to an empty tree must
-    # reproduce the tested module byte for byte.
-    tree = WORK / "patch-tree"
-    tree.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
-    subprocess.run(["git", "apply", "-"], cwd=tree, input=patch, check=True)
-    check("tested module is the delivered patch",
-          (tree / "src/lemma/run_manifest.py").read_bytes() == module_bytes)
-else:
-    print("bus bundle not available: skipped the bus-to-module chain")
+raw = BUNDLE.read_bytes()
+check("closeout bundle matches bus announcement", sha256(raw) == ANNOUNCED_BUNDLE and len(raw) == 245959)
+home = WORK / "provenance"
+subprocess.run([KET, "init", "--home", home], check=True, capture_output=True)
+subprocess.run([KET, "--home", home, "import", BUNDLE], check=True, capture_output=True)
+packet = json.loads(subprocess.run([KET, "--home", home, "get", PACKET], capture_output=True, check=True).stdout)
+print("packet node output:", packet["output_cid"])
+tar_bytes = subprocess.run([KET, "--home", home, "get", TAR_CID], capture_output=True, check=True).stdout
+with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tar:
+    inner_transfer = tar.extractfile("fixture-transfer.json").read()
+    patch = tar.extractfile("lemma-full.patch").read()
+    delta = tar.extractfile("lemma-closeout.patch").read()
+check("tested transfer is the delivered one", inner_transfer == transfer_bytes)
+tree = WORK / "patch-tree"
+tree.mkdir()
+subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
+subprocess.run(["git", "apply", "-"], cwd=tree, input=patch, check=True)
+check("tested module is the delivered final patch", (tree / "src/lemma/run_manifest.py").read_bytes() == module_bytes)
+check("tested tests are the delivered final patch", (tree / "tests/test_run_manifest.py").read_bytes() == (LEMMA_SRC.parent / "tests/test_run_manifest.py").read_bytes())
+subprocess.run(["git", "apply", "--reverse", "-"], cwd=tree, input=delta, check=True)
+BASELINE_SOURCE = (tree / "src/lemma/run_manifest.py").read_text()
+check("delta starts at recorded 164567b module", sha256(BASELINE_SOURCE.encode()) == "8eaf8f29b2e64eac73d24d57c301434e1a4fc23e6c08e33ff306933c9e3673f2")
+subprocess.run(["git", "apply", "-"], cwd=tree, input=delta, check=True)
+check("delta reproduces final module", (tree / "src/lemma/run_manifest.py").read_bytes() == module_bytes)
 """),
-    ("markdown", r"""## 2. Finding L1: a requested policy change hides a verified failure
+    ("markdown", r"""## 2. L1 regression: a requested policy change preserves a verified failure
 
 Build two real manifests from the QUOD transfer: a passing baseline, and a run
 whose calibration genuinely fails (checkpoint modulus 1 gives 3 of 6
@@ -171,41 +162,33 @@ r = {
 print()
 check("control: baseline eligible", r["base"] == "eligible")
 check("control: failed run blocked", r["failed"] == "blocked")
-check("L1 reproduced: failed + other policy is not blocked", r["failed_other"] != "blocked", r["failed_other"])
-check("L1 reproduced: policy change is not needs_revalidation", r["base_other"] != "needs_revalidation", r["base_other"])
+check("L1 fixed: failed + other policy blocked", r["failed_other"] == "blocked", r["failed_other"])
+check("L1 fixed: policy change needs_revalidation", r["base_other"] == "needs_revalidation", r["base_other"])
 """),
-    ("markdown", r"""The cause: the *requested* policy is checked inside the manifest-identity
-block. Any failure there sets `identity_ok = False`, and every gate then fails
-its applicability check and is recorded as `unknown`.
+    ("markdown", r"""The old cause was a *requested* policy check inside the manifest-identity
+block. The final adapter validates requested policy after applicable failure
+precedence. The source below shows the current checks.
 """),
     ("code", r"""lines, first = inspect.getsourcelines(rm.assess)
 for n, line in enumerate(lines, first):
     if any(k in line for k in ("requested_policy_cid", "identity_ok", "unsupported required-input")):
         print(f"run_manifest.py:{n}: {line.rstrip()}")
 """),
-    ("markdown", r"""**Counterfactual.** Load a copy of the module with only the requested-policy
-condition removed from the identity block, and re-assess the *same* stored
-manifests. If L1's diagnosis is right, the failure is `blocked` again and the
-policy change becomes `needs_revalidation` (through the existing `changed`
-test). This is a diagnosis aid, not the proposed patch: a real fix should
-still validate the requested policy, but only after row 1.
+    ("markdown", r"""**Baseline control.** Execute the exact old module reconstructed by reversing
+the delivered delta. It must reproduce both old L1 outcomes on these same
+stored manifests, while the final adapter must satisfy the corrected precedence.
 """),
-    ("code", r"""OLD = "            and canonical(cas.json(requested_policy_cid)) == canonical(POLICY),\n"
-source = Path(rm.__file__).read_text()
-assert source.count(OLD) == 1, "adapter source changed; update OLD"
-fixed = importlib.util.module_from_spec(importlib.util.spec_from_loader("run_manifest_counterfactual", loader=None))
-exec(compile(source.replace(OLD, "            and True,\n"), "run_manifest_counterfactual", "exec"), fixed.__dict__)
-
+    ("code", r"""old = importlib.util.module_from_spec(importlib.util.spec_from_loader("run_manifest_baseline", loader=None))
+exec(compile(BASELINE_SOURCE, "run_manifest_baseline", "exec"), old.__dict__)
 f = {
-    "base": show(fixed, "baseline, same policy", base),
-    "base_other": show(fixed, "baseline, other policy", base, OTHER_POLICY),
-    "failed": show(fixed, "failed calibration, same policy", failed),
-    "failed_other": show(fixed, "failed calibration, other policy", failed, OTHER_POLICY),
+    "base": show(old, "164567b baseline, same policy", base),
+    "base_other": show(old, "164567b baseline, other policy", base, OTHER_POLICY),
+    "failed": show(old, "164567b failed, same policy", failed),
+    "failed_other": show(old, "164567b failed, other policy", failed, OTHER_POLICY),
 }
-print()
-check("counterfactual: failed + other policy blocked", f["failed_other"] == "blocked")
-check("counterfactual: policy change needs_revalidation", f["base_other"] == "needs_revalidation")
-check("counterfactual: controls unchanged", (f["base"], f["failed"]) == (r["base"], r["failed"]))
+check("old source reproduces L1 failure masking", f["failed_other"] == "unknown")
+check("old source reproduces L1 policy masking", f["base_other"] == "unknown")
+check("fix preserves controls", (f["base"], f["failed"]) == (r["base"], r["failed"]))
 """),
     ("markdown", r"""## 3. A real SIGKILL after a stored outcome
 

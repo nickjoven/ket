@@ -93,3 +93,17 @@ python3 -P scripts/durable_pilot/verify_notebook.py --execute   # rebuild, run, 
 
 Paths default to where this session unpacked the delivery. Override them with
 `QKL1_KET`, `QKL1_LEMMA_SRC`, `QKL1_TRANSFER` and `QKL1_BUNDLE`.
+
+## Final closeout on NUC
+
+`docs/durable-pilot/closeout-nuc.json` records the integration of the seq 1306
+closeout. The notebook now verifies the full final transfer, reverses the
+delta to check the recorded 164567b module hash, then checks the L1 fix with
+the old module as a negative control. Its 29 checks pass. Earlier
+`evaluation.json` and `report.md` remain the historical review of 164567b.
+
+Defaults now use `~/handoff/in/qkl1-final-closeout`; set `QKL1_CLOSEOUT` to
+relocate the imported artifacts, or use the individual overrides above.
+The retained original notebook run is `verify-original.ipynb` in that handoff
+directory. Ket crash-window findings remain open; this accepts only the
+bounded synthetic adapter integration.
