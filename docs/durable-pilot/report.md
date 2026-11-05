@@ -133,6 +133,40 @@ A fix: verify gates against the manifest's own policy and context only, then
 treat a different requested policy as `changed`. If the coordinator wants
 unsupported policies to be `unknown`, that check belongs after row 1.
 
+## Final adapter: lemma `1a81198`
+
+LEMMA's closeout (bus 1306/1309, packet `225e1c37`, bundle SHA-256
+`30940334…`, verified) fixes L1 in `52b177a` and tightens L3 and L4. Applying
+its delta to the reconstructed `164567b` tree and applying its full patch to an
+empty base give the same module (SHA-256 `42f1ef59…`). The QUOD v2 fixture is
+byte-identical to the one tested above. On this box:
+
+- the adapter's own tests: 23 of 23 pass against the ket build above;
+- `lemma_crosscheck.py`: 25 of 25 as expected, including all three L1 cases
+  (changed policy now `needs_revalidation`; a failed calibration or a failed
+  quod gate with another requested policy now stays `blocked`);
+- `run_all.py` with the final adapter (`evaluation-final.json`): 39 cases,
+  37 as expected, 2 findings. The 2 are ket's crash-window findings, which
+  remain open;
+- `verify.ipynb` as updated in `7ce0492` (reviewed below): 29 of 29 checks pass
+  on an independent rerun.
+
+`7ce0492`, committed to this branch by another NUC session, turns the
+notebook's L1 section into a regression check with the reconstructed `164567b`
+module as its negative control, and adds `closeout-nuc.json`. Reviewed: the
+provenance chain now covers the final bundle and ties the delta back to the
+`164567b` hash recorded here; the negative control is the real old source, not
+an edit of the new one. No problems found.
+
+L2 (a failure is still `unknown` when the manifest's *own* policy or context is
+invalid) was kept by LEMMA as a documented design choice and accepted by the
+Y40 reviewer (bus 1490). The reference evaluator has no case for an invalid
+original policy, so this review does not contradict it.
+
+Correction: earlier messages (bus 1250, commit `d1f4387`) counted the
+cross-check as "23 of 26". It has 25 cases, and on `164567b` 22 agreed and 3
+were the L1 findings, as `evaluation.json` records.
+
 ## Not yet covered
 
 - The quod producer's own tests: they need the ee85 source capsule (packet
