@@ -46,16 +46,34 @@ hook and recover in a new process:
 python3 -I scripts/durable_pilot/provider_cases.py
 ```
 
+## `reference_eligibility.py`
+
+An evaluator written from the protocol prose, checked against its own
+cases, the contract checker's named cases and C1's gate-count rule.
+
+## `lemma_crosscheck.py`
+
+Drives the lemma adapter's real `assess()` and `execute_fixture()` from the
+actual QUOD fixture transfer. Each case applies one known mutation and
+expects what `reference_eligibility` says for the resulting situation:
+changed pin or policy, failed calibration or quod gate, a missing or corrupt
+input beside a verified failure, and a failure bound to another context.
+Restart cases SIGKILL `execute_fixture` at every step and boundary in a child
+process, resume in a new one, and check the outputs equal an uninterrupted
+run's and a stored outcome is not recomputed.
+
+```sh
+PATH=$(pwd)/target/debug:$PATH python3 -P scripts/durable_pilot/lemma_crosscheck.py \
+    --lemma-src LEMMA/src --transfer fixture-transfer.json
+```
+
+`-P` rather than `-I`, because the adapter imports `blake3` from user
+site-packages.
+
 ## `run_all.py`
 
 Runs every suite and writes `docs/durable-pilot/evaluation.json`. The output
 is deterministic: run-varying values are left out. `docs/durable-pilot/report.md`
-explains the results.
-
-Cases still to come depend on the coordinator's frozen schema and the two
-adapters:
-- quod attempt boundaries (before outcome, and after outcome but before the
-  acknowledgement);
-- eligibility changes (gate, pin, split, missing metrics, corrupt artifact);
-- Dolt receipt checks against the frozen receipt schema (the snapshot syntax
-  itself is covered by `dolt_snapshot_probe.py`).
+explains the results. With `--lemma-src`, `--transfer`, `--lemma-head` and
+`--quod-head`, it also runs the lemma cross-check and records the adapter
+module's and transfer's SHA-256 under `adapters_covered`.

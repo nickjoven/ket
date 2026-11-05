@@ -1,5 +1,13 @@
 {
-  "adapters_covered": [],
+  "adapters_covered": [
+    {
+      "adapter": "lemma",
+      "commit": "164567b",
+      "module_sha256": "8eaf8f29b2e64eac73d24d57c301434e1a4fc23e6c08e33ff306933c9e3673f2",
+      "quod_producer_commit": "86c7c8a",
+      "quod_transfer_sha256": "44f25f357f5566e3a3340662dbdc80f05939ec734928d136b918b80ca0a1635a"
+    }
+  ],
   "contract": {
     "clarification": "7724c54 (C1)",
     "frozen": "d92296f"
@@ -269,11 +277,406 @@
         }
       ],
       "suite": "reference_eligibility"
+    },
+    {
+      "results": [
+        {
+          "case": "baseline",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible"
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "changed_pin",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "needs_revalidation"
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "needs_revalidation"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "interrupted_changed_pin",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "unknown"
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "unknown"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "adapter_reasons": [
+            "calibration: inapplicable gate context",
+            "manifest/context/policy: unsupported required-input policy",
+            "quod: inapplicable gate context"
+          ],
+          "case": "changed_policy",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "needs_revalidation"
+          },
+          "note": "the adapter supports exactly one policy",
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "failed_calibration",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_calibration_changed_pin",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "adapter_reasons": [
+            "calibration: inapplicable gate context",
+            "manifest/context/policy: unsupported required-input policy",
+            "quod: inapplicable gate context"
+          ],
+          "case": "failed_calibration_changed_policy",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "note": "protocol row 1: a verified failing gate blocks before any policy row",
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "failed_quod",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_quod_missing_metrics",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_quod_corrupt_tokenizer",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "adapter_reasons": [
+            "calibration: inapplicable gate context",
+            "execution: execution is not completed",
+            "manifest/context/policy: unsupported required-input policy",
+            "quod: inapplicable gate context"
+          ],
+          "case": "failed_quod_interrupted_changed_policy",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "wrong_context_quod_fail",
+          "expected": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_quod_fixture_before_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_quod_fixture_after_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_evaluate_before_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_evaluate_after_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_calibrate_before_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_calibrate_after_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_quod_fixture_before_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_quod_fixture_after_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_evaluate_before_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_evaluate_after_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_calibrate_before_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_calibrate_after_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_gate_reassessed_in_new_processes",
+          "expected": {
+            "eligibility": "blocked",
+            "same_assessment_cid": true
+          },
+          "observed": {
+            "eligibility": "blocked",
+            "same_assessment_cid": true
+          },
+          "verdict": "as_expected"
+        }
+      ],
+      "suite": "lemma_crosscheck"
     }
   ],
   "tally": {
-    "as_expected": 12,
-    "finding": 2
+    "as_expected": 34,
+    "finding": 5
   },
   "task": "qkl1"
 }

@@ -1,22 +1,30 @@
-# qkl1 recovery review: interim report
+# qkl1 recovery review: report
 
 Role: RECOVERY_REVIEW (NucBoxk11, Claude session d5878264).
 Contract: frozen `d92296f`, with coordinator clarification C1 (`7724c54`).
 ket code under test: `6c43923`.
+Adapters under test: lemma `164567b` (module SHA-256 `8eaf8f29…`), fed by the
+QUOD v2 fixture transfer from producer `86c7c8a`. Both came from the LEMMA
+delivery bundle on the bus (seq 1165, bundle SHA-256 `25f84a3e…`, verified).
 
-This report is **interim**. It covers ket's own crash windows, the Dolt
-receipt mechanics, the fake provider and an independent reading of the
-eligibility rules. It does not yet cover either adapter: QUOD_ADAPTER and
-LEMMA_ADAPTER had not committed code when it was written. Every result is
-from synthetic fixtures in isolated temporary stores. Nothing here
-exercises a live run, service, checkpoint, Lean, a solver or a GPU.
+This report covers ket's own crash windows, the Dolt receipt mechanics, the
+fake provider, an independent reading of the eligibility rules, and the
+lemma adapter's `assess()` and `execute_fixture()` against that reading.
+Every result is from synthetic fixtures in isolated temporary stores.
+Nothing here exercises a live run, service, checkpoint, Lean, a solver or a
+GPU.
 
 Reproduce:
 
 ```sh
 cargo build -p ket-cli
-python3 -I scripts/durable_pilot/run_all.py --ket target/debug/ket
+PATH=$(pwd)/target/debug:$PATH python3 -I scripts/durable_pilot/run_all.py \
+    --ket target/debug/ket --lemma-src LEMMA/src --transfer fixture-transfer.json \
+    --lemma-head 164567b --quod-head 86c7c8a
 ```
+
+`LEMMA` is a tree with the delivery's `lemma.patch` applied. The patch only
+adds files, so any directory works as the base.
 
 That command rewrites `evaluation.json`. Two runs on the same code produce
 byte-identical files, because run-varying values (CIDs, Dolt hashes, temp
@@ -24,7 +32,8 @@ paths) are left out.
 
 ## Results
 
-14 cases: 12 as expected, 2 findings. In every suite, expectations encode
+39 cases: 34 as expected, 5 findings (2 about ket, 3 about the lemma
+adapter, all from one cause). In every suite, expectations encode
 the qkl1 contract, not ket's documented behaviour, so a finding is a gap the
 pilot must design around.
 
@@ -88,23 +97,61 @@ Before C1 there was one divergence: with no gates, the checker's
 calibration gate before aggregation. A malformed set can never pass, but a
 verified failing gate in it still blocks.
 
+### Lemma adapter against the reference reading (`lemma_crosscheck.py`)
+
+The adapter's own 17 tests also pass on this box against the ket build
+above. The cross-check is separate: each case mutates a real manifest built
+from the QUOD transfer and expects `reference_eligibility`'s answer.
+
+| Case | Verdict | Adapter result |
+|---|---|---|
+| baseline, changed pin, interrupted with changed pin | as expected | eligible, needs_revalidation, unknown |
+| failed calibration, alone and with a changed pin | as expected | blocked |
+| failed quod, alone, with metrics missing, with the tokenizer corrupt | as expected | blocked |
+| quod fail bound to another context | as expected | unknown |
+| changed policy | **finding** | unknown, expected needs_revalidation |
+| failed calibration, changed policy | **finding** | unknown, expected blocked |
+| failed quod, interrupted, changed policy | **finding** | unknown, expected blocked |
+| 12 restarts: SIGKILL at each of 3 steps x 2 boundaries, passing and failing runs | as expected | outputs equal the uninterrupted run's; no stored outcome recomputed; same eligibility |
+| failed run re-assessed in two new processes | as expected | blocked both times, same assessment CID |
+
+The three findings share one cause. `assess()` checks the *requested*
+policy inside the same block as the manifest's identity
+(`src/lemma/run_manifest.py:596-600`, caught at `:609-610`). A requested policy other than the one
+policy the adapter supports sets `identity_ok = False`, and every gate then
+fails its applicability check (`:648`) and becomes `unknown`. So:
+- a policy change gives `unknown`, not `needs_revalidation`. This is a
+  conservative reading, but it differs from the truth table, and the
+  `changed` test at `:685` can never fire for policy;
+- worse, a verified historical failure is hidden. The run moves from
+  `blocked` to `unknown` because someone asked about another policy. That
+  breaks precedence row 1 and the adapter's own
+  `historical_failures_terminal: true`. It fails closed (`unknown` is not
+  eligible), but the terminal signal is lost.
+
+A fix: verify gates against the manifest's own policy and context only, then
+treat a different requested policy as `changed`. If the coordinator wants
+unsupported policies to be `unknown`, that check belongs after row 1.
+
 ## Not yet covered
 
-The acceptance criteria that depend on the adapters are open:
-- quod attempt boundaries (crash before outcome, and after outcome but
-  before acknowledgement) on the real quod fixture adapter;
-- a failed domain or calibration gate staying failed across restart;
-- a changed gate implementation or pin, a changed split or corpus, missing
-  metrics and a corrupt artifact, each producing the specified result while
-  historical evidence stays unchanged;
-- uninterrupted and resumed runs agreeing on semantic outputs;
-- a receipt check against a real sealed manifest;
-- comparing this evaluator with the lemma adapter's `assess()`.
+- The quod producer's own tests: they need the ee85 source capsule (packet
+  `49744664`), which is not on this box. The producer is covered here only
+  through the transfer it emitted, which lemma's import verifies. Y40
+  Claude 971d24a9 reviewed it read-only (bus 1150-1152), and the fixes are in
+  `86c7c8a`.
+- An independent check of lemma's `publish_projection` receipt against a
+  real sealed manifest. The adapter's own test covers it. The Dolt sequence
+  it must follow is checked here by `publication_sequence_c1`.
+- Changed split, corpus and gate implementation as *requested* contexts are
+  covered by the adapter's tests, not repeated here. This review adds the
+  changed pin and policy.
 
 ## Limits
 
 The fake provider and reference client are a test double and a reference
-caller, not the adapters' code. Agreement between two readings of the
+caller, not the adapters' code. The lemma adapter is a pure CPU fixture, so
+none of its cases reach the provider paths. Agreement between two readings of the
 eligibility prose shows the prose is unambiguous on those cases; it does
 not show either reading is what a domain expert wants. No result here
 says anything about a real quod run, a real lemma evaluation, or Lean.
