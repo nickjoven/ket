@@ -153,7 +153,8 @@ ket adheres to semantic versioning.
   This is a separate report (`ket.labelling/v1`, `ket.consistency/v1`);
   `ket.invalidated/v1` is unchanged. It differs from v1 in two rules: losing
   any one support parent is enough, and a refuted refutation no longer
-  counts. No MCP tool yet.
+  counts. Also available as the MCP tools `ket_label` and `ket_consistent`,
+  which return the same reports as the CLI for the same request.
 - **Labelling policies.** `ket dag label` and `ket dag consistent` take
   `--support all|any` and `--ignore-attacks-by <agent>`. `any` treats
   support parents as alternatives, which is the reading for citation
