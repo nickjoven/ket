@@ -2,7 +2,7 @@
 //!
 //! Exposes Ket operations as MCP tools over stdio JSON-RPC.
 //! Tools: ket_put, ket_get, ket_verify, ket_dag_link, ket_dag_lineage,
-//!        ket_invalidated, ket_check_drift, ket_query_cdom, ket_store_reasoning,
+//!        ket_invalidated, ket_label, ket_consistent, ket_check_drift, ket_query_cdom, ket_store_reasoning,
 //!        ket_create_subtask, ket_get_reasoning, ket_score,
 //!        ket_schema_stats, ket_dag_ls, ket_status, ket_search,
 //!        decay_status.
@@ -22,6 +22,8 @@ pub enum McpError {
     Dag(#[from] ket_dag::DagError),
     #[error("Propagation error: {0}")]
     Propagate(#[from] ket_dag::propagate::PropagateError),
+    #[error("Labelling error: {0}")]
+    Label(#[from] ket_dag::label::LabelError),
     #[error("SQL error: {0}")]
     Sql(#[from] ket_sql::SqlError),
     #[error("Agent error: {0}")]
@@ -75,6 +77,80 @@ pub struct ToolDescriptor {
 }
 
 /// Get the list of tools this MCP server exposes.
+/// The arguments as an object with no keys outside `allowed`.
+fn strict_object<'a>(
+    params: &'a Value,
+    allowed: &[&str],
+) -> Result<&'a serde_json::Map<String, Value>, McpError> {
+    let params = params
+        .as_object()
+        .ok_or_else(|| McpError::InvalidParams("arguments must be an object".into()))?;
+    if let Some(key) = params.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(McpError::InvalidParams(format!("unknown argument: {key}")));
+    }
+    Ok(params)
+}
+
+/// A required, nonempty array of well-formed CIDs.
+fn cid_list(
+    params: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Vec<ket_cas::Cid>, McpError> {
+    let items = params
+        .get(key)
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| {
+            McpError::InvalidParams(format!("{key} must be a nonempty array of CIDs"))
+        })?;
+    items
+        .iter()
+        .map(|v| {
+            let cid = v
+                .as_str()
+                .map(ket_cas::Cid::from)
+                .filter(ket_cas::Cid::is_well_formed)
+                .ok_or_else(|| {
+                    McpError::InvalidParams(format!(
+                        "{key}: every entry must be 64 lowercase hexadecimal characters, got {v}"
+                    ))
+                })?;
+            Ok(cid)
+        })
+        .collect()
+}
+
+/// `support` and `ignore_attacks_by`, as a labelling policy.
+fn label_policy(
+    params: &serde_json::Map<String, Value>,
+) -> Result<ket_dag::label::Policy, McpError> {
+    use ket_dag::label::{Policy, SupportRule};
+    let support = match params.get("support") {
+        None => SupportRule::All,
+        Some(v) => v
+            .as_str()
+            .and_then(SupportRule::parse)
+            .ok_or_else(|| McpError::InvalidParams("support must be \"all\" or \"any\"".into()))?,
+    };
+    let ignore_attacks_by = match params.get("ignore_attacks_by") {
+        None => Default::default(),
+        Some(v) => v
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .map(|x| x.as_str().map(str::to_string))
+                    .collect::<Option<_>>()
+            })
+            .ok_or_else(|| {
+                McpError::InvalidParams("ignore_attacks_by must be an array of strings".into())
+            })?,
+    };
+    Ok(Policy {
+        support,
+        ignore_attacks_by,
+    })
+}
+
 pub fn tool_descriptors() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
@@ -154,6 +230,35 @@ pub fn tool_descriptors() -> Vec<ToolDescriptor> {
                     "include_intact": { "type": "boolean", "default": false }
                 },
                 "required": ["cid"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "ket_label".into(),
+            description: "Label every node in a view `in`, `out`, `contested` or `unknown` from typed edges alone, and report why (ket.labelling/v1). The view is the given nodes and all their ancestors, or the whole store with `all`. A node is `out` when a `refutes` link from a node in the view stands, or its support has fallen; `in` when its support stands and every refutation of it is itself `out` (a refuted refutation no longer counts). `contested` is a standoff; `unknown` traces to a support parent missing from this store. Only refutations inside the view count, so include the refuting nodes in `cids` (or use `all`). `support`: `all` (default) treats grounds/derives parents as linked premises; use `any` on citation graphs, where one standing parent is enough. `ignore_attacks_by` drops refutations written by those agents. The report records the policy and its CID. Dependency analysis, not a verdict on truth.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "cids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "minItems": 1, "description": "Root node CIDs; the view is these and all their ancestors" },
+                    "all": { "type": "boolean", "default": false, "description": "Label every node in the store instead of `cids`" },
+                    "support": { "type": "string", "enum": ["all", "any"], "default": "all" },
+                    "ignore_attacks_by": { "type": "array", "items": { "type": "string" }, "description": "Agents whose refutations do not count" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "ket_consistent".into(),
+            description: "Whether two views agree (ket.consistency/v1). Each view is its root nodes and all their ancestors; both are labelled alone and together, and every node whose label changes when they are combined is reported as a flip, with `because`: a CID path from that node to the node the other view brought in. `consistent: true` means neither view changes anything in the other. Takes the same `support` and `ignore_attacks_by` policy as ket_label.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "a": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "minItems": 1, "description": "Root CIDs of the first view" },
+                    "b": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "minItems": 1, "description": "Root CIDs of the second view" },
+                    "support": { "type": "string", "enum": ["all", "any"], "default": "all" },
+                    "ignore_attacks_by": { "type": "array", "items": { "type": "string" }, "description": "Agents whose refutations do not count" }
+                },
+                "required": ["a", "b"],
                 "additionalProperties": false
             }),
         },
@@ -737,6 +842,36 @@ pub fn handle_tool_call(
                 &index,
                 &ket_cas::Cid::from(cid),
                 &options,
+            )?)?)
+        }
+        "ket_label" => {
+            let params = strict_object(params, &["cids", "all", "support", "ignore_attacks_by"])?;
+            let policy = label_policy(params)?;
+            let all = match params.get("all") {
+                None => false,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| McpError::InvalidParams("all must be boolean".into()))?,
+            };
+            let dag = ket_dag::Dag::new(cas);
+            let report = match (all, params.get("cids")) {
+                (true, Some(_)) => {
+                    return Err(McpError::InvalidParams("give cids or all, not both".into()))
+                }
+                (true, None) => ket_dag::label::label_store(&dag, &policy)?,
+                (false, _) => ket_dag::label::label(&dag, &cid_list(params, "cids")?, &policy)?,
+            };
+            Ok(serde_json::to_value(report)?)
+        }
+        "ket_consistent" => {
+            let params = strict_object(params, &["a", "b", "support", "ignore_attacks_by"])?;
+            let policy = label_policy(params)?;
+            let dag = ket_dag::Dag::new(cas);
+            Ok(serde_json::to_value(ket_dag::label::consistency(
+                &dag,
+                &cid_list(params, "a")?,
+                &cid_list(params, "b")?,
+                &policy,
             )?)?)
         }
         "ket_check_drift" => {

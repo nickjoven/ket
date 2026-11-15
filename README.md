@@ -200,7 +200,7 @@ The `/data` volume persists your ket store across runs. Add the Dolt sidecar wit
 
 ## MCP Integration
 
-Ket exposes 20 tools over MCP (Model Context Protocol) for agent integration.
+Ket exposes 22 tools over MCP (Model Context Protocol) for agent integration.
 
 **Dolt is optional.** The MCP server starts with CAS alone — 15 of 20 tools work without Dolt. Only scoring, tasks, calibration, and soft links require it.
 
@@ -212,6 +212,8 @@ Ket exposes 20 tools over MCP (Model Context Protocol) for agent integration.
 | `ket_dag_link` | Create DAG node with provenance | No |
 | `ket_dag_lineage` | Trace ancestry with edge kinds, saturation and any `missing` ancestors | No |
 | `ket_invalidated` | Downstream support loss, CID witnesses and completeness | No |
+| `ket_label` | Label a view `in`/`out`/`contested`/`unknown` under a support and trust policy | No |
+| `ket_consistent` | Whether two views agree, with a CID path for each disagreement | No |
 | `ket_dag_ls` | List/filter DAG nodes | No |
 | `ket_check_drift` | Detect file changes (expected vs actual CID) | No |
 | `ket_search` | Full-text content search | No |

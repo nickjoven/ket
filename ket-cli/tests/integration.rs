@@ -532,12 +532,14 @@ fn mcp_tools_list() {
         if let Some(line) = stdout.lines().next() {
             let response: serde_json::Value = serde_json::from_str(line).unwrap();
             let tools = response["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 20);
+            assert_eq!(tools.len(), 22);
 
             let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
             assert!(names.contains(&"ket_put"));
             assert!(names.contains(&"ket_get"));
             assert!(names.contains(&"ket_dag_link"));
+            assert!(names.contains(&"ket_label"));
+            assert!(names.contains(&"ket_consistent"));
             assert!(names.contains(&"ket_check_drift"));
             assert!(names.contains(&"ket_score"));
         }
