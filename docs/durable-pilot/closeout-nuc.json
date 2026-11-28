@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "verdict": "ACCEPT bounded synthetic qkl1 adapter integration",
+  "input_packet": "225e1c3729edf5d6f81307eec3fb157d084505ad7e0f7b68f5fa29b4487f9b4b",
+  "input_bundle_sha256": "30940334b1c1d17af5fba90b020b47d6202886691ec8f958ed46c106e42409e2",
+  "source_lemma_head": "1a811988ba644a0ea7c8558f677b1959292e162d",
+  "local_adapter_commit": "21644d413fe80b0b2bbb580da36c553ec9cc801f",
+  "source_history_transferred": false,
+  "baseline_module_sha256": "8eaf8f29b2e64eac73d24d57c301434e1a4fc23e6c08e33ff306933c9e3673f2",
+  "final_module_sha256": "42f1ef59fb151cc89eaa202b573f590a8cc0db76abd5dc867f7854801015a3db",
+  "quod_fixture_sha256": "44f25f357f5566e3a3340662dbdc80f05939ec734928d136b918b80ca0a1635a",
+  "adapter_tests": {
+    "passed": 23,
+    "runner": "stdlib unittest; pytest unavailable"
+  },
+  "policy_probes": {
+    "passed": 30,
+    "all_pass": true,
+    "unchanged_blobs": 104
+  },
+  "receipt_probes": {
+    "passed": 10,
+    "total": 10
+  },
+  "notebook": {
+    "original_commit": "375feb4568632f931c1800fdecdff764c4b9b842",
+    "original_run": "expected stale assertions: 3/6 checks then obsolete counterfactual assertion stopped execution",
+    "updated_run": "29/29 checks pass; full execution completed",
+    "path": "docs/durable-pilot/verify.ipynb"
+  },
+  "fresh_store_replay": {
+    "schema_version": 1,
+    "eligible": true,
+    "assessment_equal_after_import": true,
+    "replay_outputs_equal": true
+  },
+  "limits": [
+    "Synthetic CPU integration only; no production ledger hook or scientific validity claim",
+    "Original LEMMA Git history absent: exact adapter bytes reconstructed and delta applied in isolated local Git checkout",
+    "QUOD producer tests and lint not rerun: producer test sources and pytest/ruff absent locally; transferred Y40 reports retained",
+    "Notebook confirms existing ket CAS-to-SQL crash window, duplicate retry node and failed projection exit 0; these substrate findings remain open",
+    "Source Dolt history not transferred; fresh local snapshot and receipt verification passed"
+  ],
+  "artifacts_directory": "/home/nick/handoff/in/qkl1-final-closeout"
+}

@@ -1,0 +1,682 @@
+{
+  "adapters_covered": [
+    {
+      "adapter": "lemma",
+      "commit": "164567b",
+      "module_sha256": "8eaf8f29b2e64eac73d24d57c301434e1a4fc23e6c08e33ff306933c9e3673f2",
+      "quod_producer_commit": "86c7c8a",
+      "quod_transfer_sha256": "44f25f357f5566e3a3340662dbdc80f05939ec734928d136b918b80ca0a1635a"
+    }
+  ],
+  "contract": {
+    "clarification": "7724c54 (C1)",
+    "frozen": "d92296f"
+  },
+  "environment": {
+    "dolt": "dolt version 2.1.10",
+    "python": "3.12.3"
+  },
+  "fixture_only": true,
+  "ket_under_test": "6c43923f9e51046750089480debcebb95d91c700",
+  "role": "RECOVERY_REVIEW",
+  "schema_version": 1,
+  "suites": [
+    {
+      "results": [
+        {
+          "case": "baseline",
+          "expected": {
+            "exit": 0,
+            "logged_creates": 1,
+            "nodes_in_cas": 1,
+            "projection_clean": true
+          },
+          "observed": {
+            "exit": 0,
+            "logged_creates": 1,
+            "nodes_in_cas": 1,
+            "projection_clean": true
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "crash_in_window",
+          "expected": {
+            "killed_with_node_in_cas": true,
+            "logged_creates_after_crash": 1,
+            "nodes_in_cas_after_retry": 1,
+            "projection_clean_after_crash": false,
+            "projection_clean_after_rebuild": true,
+            "rebuild_exit": 0,
+            "retry_reuses_identity": true
+          },
+          "observed": {
+            "killed_with_node_in_cas": true,
+            "logged_creates_after_crash": 0,
+            "nodes_in_cas_after_retry": 2,
+            "projection_clean_after_crash": false,
+            "projection_clean_after_rebuild": true,
+            "rebuild_exit": 0,
+            "retry_reuses_identity": false
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "projection_fails",
+          "expected": {
+            "exit": 1,
+            "logged_creates": 1,
+            "nodes_in_cas": 1,
+            "projection_clean": false,
+            "stderr_mentions_failure": true
+          },
+          "observed": {
+            "exit": 0,
+            "logged_creates": 1,
+            "nodes_in_cas": 1,
+            "projection_clean": false,
+            "stderr_mentions_failure": true
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "no_history_commit",
+          "expected": {
+            "head_advanced": false,
+            "working_set_dirty": true
+          },
+          "observed": {
+            "head_advanced": false,
+            "working_set_dirty": true
+          },
+          "verdict": "as_expected"
+        }
+      ],
+      "suite": "ket_projection_window"
+    },
+    {
+      "results": [
+        {
+          "case": "snapshot",
+          "observed": {
+            "as_of": true,
+            "checkpoint": true,
+            "diff": true,
+            "history": true,
+            "history_kept": true,
+            "tamper_detect": true,
+            "tamper_heal": true
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "publication_sequence_d92296f",
+          "observed": {
+            "head_still_rebuild_commit": true,
+            "plain_commit_fails": true,
+            "verified_before_checkpoint": true
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "publication_sequence_c1",
+          "observed": {
+            "add_rc0": true,
+            "as_of_contains_node": true,
+            "checkpoint_distinct_from_rebuild": true,
+            "commit_rc0": true,
+            "verified_before_checkpoint": true
+          },
+          "verdict": "as_expected"
+        }
+      ],
+      "suite": "dolt_snapshot_probe"
+    },
+    {
+      "results": [
+        {
+          "case": "idempotent_retry_after_effect",
+          "expected": {
+            "effects": 1,
+            "final_status": "completed",
+            "first_killed": true,
+            "interrupted_attempt_retained": true,
+            "journal_chain_ok": true,
+            "requests": 2
+          },
+          "observed": {
+            "effects": 1,
+            "final_status": "completed",
+            "first_killed": true,
+            "interrupted_attempt_retained": true,
+            "journal_chain_ok": true,
+            "requests": 2
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "reconcile_found",
+          "expected": {
+            "effects": 1,
+            "final_status": "completed",
+            "first_killed": true,
+            "journal": [
+              "started",
+              "reconciliation_required",
+              "reconciled_found"
+            ],
+            "requests": 1,
+            "reused_found_effect": true
+          },
+          "observed": {
+            "effects": 1,
+            "final_status": "completed",
+            "first_killed": true,
+            "journal": [
+              "started",
+              "reconciliation_required",
+              "reconciled_found"
+            ],
+            "requests": 1,
+            "reused_found_effect": true
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "reconcile_absent",
+          "expected": {
+            "effects": 1,
+            "final_status": "completed",
+            "first_killed": true,
+            "journal": [
+              "started",
+              "reconciliation_required",
+              "reconciled_absent",
+              "started",
+              "outcome"
+            ],
+            "requests": 2
+          },
+          "observed": {
+            "effects": 1,
+            "final_status": "completed",
+            "first_killed": true,
+            "journal": [
+              "started",
+              "reconciliation_required",
+              "reconciled_absent",
+              "started",
+              "outcome"
+            ],
+            "requests": 2
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "blind_retry_duplicates",
+          "expected": {
+            "effects": 2,
+            "final_status": "completed",
+            "first_killed": true
+          },
+          "observed": {
+            "effects": 2,
+            "final_status": "completed",
+            "first_killed": true
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "provider_down_stays_uncertain",
+          "expected": {
+            "effects": 1,
+            "first_killed": true,
+            "no_outcome_while_down": true,
+            "status_after_recovery": "completed",
+            "status_while_down": "reconciliation_required"
+          },
+          "observed": {
+            "effects": 1,
+            "first_killed": true,
+            "no_outcome_while_down": true,
+            "status_after_recovery": "completed",
+            "status_while_down": "reconciliation_required"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "key_payload_conflict",
+          "expected": {
+            "conflict_raised": true,
+            "effects": 1,
+            "requests": 3,
+            "same_payload_dedupes": true
+          },
+          "observed": {
+            "conflict_raised": true,
+            "effects": 1,
+            "requests": 3,
+            "same_payload_dedupes": true
+          },
+          "verdict": "as_expected"
+        }
+      ],
+      "suite": "provider_cases"
+    },
+    {
+      "results": [
+        {
+          "case": "all_named_cases",
+          "observed": {
+            "c1_cases": 5,
+            "contract_cases": 15,
+            "disagreements": [],
+            "own_cases": 12
+          },
+          "verdict": "as_expected"
+        }
+      ],
+      "suite": "reference_eligibility"
+    },
+    {
+      "results": [
+        {
+          "case": "baseline",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible"
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "changed_pin",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "needs_revalidation"
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "needs_revalidation"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "interrupted_changed_pin",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "unknown"
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "unknown"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "adapter_reasons": [
+            "calibration: inapplicable gate context",
+            "manifest/context/policy: unsupported required-input policy",
+            "quod: inapplicable gate context"
+          ],
+          "case": "changed_policy",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "needs_revalidation"
+          },
+          "note": "the adapter supports exactly one policy",
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "failed_calibration",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_calibration_changed_pin",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "adapter_reasons": [
+            "calibration: inapplicable gate context",
+            "manifest/context/policy: unsupported required-input policy",
+            "quod: inapplicable gate context"
+          ],
+          "case": "failed_calibration_changed_policy",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "note": "protocol row 1: a verified failing gate blocks before any policy row",
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "failed_quod",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_quod_missing_metrics",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_quod_corrupt_tokenizer",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "adapter_reasons": [
+            "calibration: inapplicable gate context",
+            "execution: execution is not completed",
+            "manifest/context/policy: unsupported required-input policy",
+            "quod: inapplicable gate context"
+          ],
+          "case": "failed_quod_interrupted_changed_policy",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked"
+          },
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "finding"
+        },
+        {
+          "case": "wrong_context_quod_fail",
+          "expected": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "observed": {
+            "domain": "unknown",
+            "eligibility": "unknown"
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_quod_fixture_before_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_quod_fixture_after_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_evaluate_before_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_evaluate_after_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_calibrate_before_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_pass_calibrate_after_outcome",
+          "expected": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "pass",
+            "eligibility": "eligible",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_quod_fixture_before_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_quod_fixture_after_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_evaluate_before_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_evaluate_after_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_calibrate_before_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "restart_failed_calibration_calibrate_after_outcome",
+          "expected": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "observed": {
+            "domain": "fail",
+            "eligibility": "blocked",
+            "killed": true,
+            "outputs_match_uninterrupted": true,
+            "stored_outcome_recomputed": false
+          },
+          "verdict": "as_expected"
+        },
+        {
+          "case": "failed_gate_reassessed_in_new_processes",
+          "expected": {
+            "eligibility": "blocked",
+            "same_assessment_cid": true
+          },
+          "observed": {
+            "eligibility": "blocked",
+            "same_assessment_cid": true
+          },
+          "verdict": "as_expected"
+        }
+      ],
+      "suite": "lemma_crosscheck"
+    }
+  ],
+  "tally": {
+    "as_expected": 34,
+    "finding": 5
+  },
+  "task": "qkl1"
+}
