@@ -7,12 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn ket_bin() -> PathBuf {
-    // cargo test builds to target/debug
-    let mut path = std::env::current_exe().unwrap();
-    path.pop(); // remove test binary name
-    path.pop(); // remove deps
-    path.push("ket");
-    path
+    PathBuf::from(env!("CARGO_BIN_EXE_ket"))
 }
 
 fn fresh_ket(name: &str) -> (PathBuf, tempfile::TempDir) {
