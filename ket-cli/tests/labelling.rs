@@ -1,7 +1,7 @@
 //! `ket dag label` and `ket dag consistent` against a CAS fixture, without Dolt.
 use ket_cas::{Cid, Store};
 use ket_dag::{Dag, DagNode, EdgeKind, NodeKind};
-use serde_json::Value;
+use serde_json::{json as obj, Value};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -264,4 +264,125 @@ fn the_policy_flags_change_the_reading_and_the_report_records_them() {
     ));
     assert_eq!(c["policy"]["support"], "any");
     assert_eq!(c["consistent"], false);
+}
+
+/// The CLI and the MCP tool give the same report for the same request.
+#[test]
+fn label_and_consistent_cli_mcp_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(".ket");
+    let cas = Store::init(&home.join("cas")).unwrap();
+    let cited = node(&cas, "cited", vec![]);
+    let other = node(&cas, "other", vec![]);
+    let paper = node(
+        &cas,
+        "paper",
+        vec![
+            (cited.clone(), EdgeKind::Grounds),
+            (other.clone(), EdgeKind::Grounds),
+        ],
+    );
+    let notice = node(&cas, "retraction", vec![(cited.clone(), EdgeKind::Refutes)]);
+    let mcp =
+        |tool: &str, params: Value| ket_mcp::handle_tool_call(tool, &params, &cas, None).unwrap();
+
+    let cases: Vec<(Vec<&str>, Value)> = vec![
+        (
+            vec!["dag", "label", paper.as_str(), notice.as_str()],
+            obj!({"cids": [paper.as_str(), notice.as_str()]}),
+        ),
+        (
+            vec![
+                "dag",
+                "label",
+                paper.as_str(),
+                notice.as_str(),
+                "--support",
+                "any",
+                "--ignore-attacks-by",
+                "nobody",
+            ],
+            obj!({"cids": [paper.as_str(), notice.as_str()], "support": "any", "ignore_attacks_by": ["nobody"]}),
+        ),
+        (vec!["dag", "label", "--all"], obj!({"all": true})),
+    ];
+    for (args, params) in cases {
+        assert_eq!(
+            json(ket(&home, &args)),
+            mcp("ket_label", params),
+            "{args:?}"
+        );
+    }
+    let cli = json(ket(
+        &home,
+        &[
+            "dag",
+            "consistent",
+            "--a",
+            paper.as_str(),
+            "--b",
+            notice.as_str(),
+            "--support",
+            "any",
+        ],
+    ));
+    let tool = mcp(
+        "ket_consistent",
+        obj!({"a": [paper.as_str()], "b": [notice.as_str()], "support": "any"}),
+    );
+    assert_eq!(cli, tool);
+    assert_eq!(tool["consistent"], false);
+    let under_any = mcp(
+        "ket_label",
+        obj!({"cids": [paper.as_str(), notice.as_str()], "support": "any"}),
+    );
+    assert_eq!(label_of(&under_any, &paper), Some("in"));
+}
+
+#[test]
+fn label_tools_reject_bad_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let cas = Store::init(&dir.path().join("cas")).unwrap();
+    let cid = node(&cas, "a", vec![]);
+    let c = cid.as_str();
+    let invalid = [
+        ("ket_label", obj!({})),
+        ("ket_label", obj!([c])),
+        ("ket_label", obj!({"cids": []})),
+        ("ket_label", obj!({"cids": c})),
+        ("ket_label", obj!({"cids": ["../x"]})),
+        ("ket_label", obj!({"cids": [c], "all": true})),
+        ("ket_label", obj!({"all": "true"})),
+        ("ket_label", obj!({"cids": [c], "support": "some"})),
+        ("ket_label", obj!({"cids": [c], "support": 1})),
+        ("ket_label", obj!({"cids": [c], "ignore_attacks_by": "bot"})),
+        ("ket_label", obj!({"cids": [c], "ignore_attacks_by": [1]})),
+        ("ket_label", obj!({"cids": [c], "extra": true})),
+        ("ket_consistent", obj!({"a": [c]})),
+        ("ket_consistent", obj!({"a": [c], "b": []})),
+        ("ket_consistent", obj!({"a": [c], "b": [c], "all": true})),
+    ];
+    for (tool, params) in invalid {
+        assert!(
+            matches!(
+                ket_mcp::handle_tool_call(tool, &params, &cas, None),
+                Err(ket_mcp::McpError::InvalidParams(_))
+            ),
+            "{tool} {params}"
+        );
+    }
+    // A well-formed CID that is not in the store is an error, not a report.
+    let absent = "0".repeat(64);
+    for (tool, params) in [
+        ("ket_label", obj!({"cids": [absent]})),
+        ("ket_consistent", obj!({"a": [c], "b": [absent]})),
+    ] {
+        assert!(
+            matches!(
+                ket_mcp::handle_tool_call(tool, &params, &cas, None),
+                Err(ket_mcp::McpError::Label(_))
+            ),
+            "{tool} {params}"
+        );
+    }
 }

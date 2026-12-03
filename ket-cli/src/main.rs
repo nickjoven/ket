@@ -271,8 +271,9 @@ Examples:
     #[command(long_about = "\
 Start the MCP server on stdin/stdout using JSON-RPC over line-delimited JSON.
 
-Exposes CAS, DAG, support-loss, scoring and task tools, including
-ket_invalidated. Use MCP tools/list to discover their current schemas.
+Exposes CAS, DAG, support-loss, labelling, scoring and task tools, including
+ket_invalidated, ket_label and ket_consistent. Use MCP tools/list to
+discover their current schemas.
 
 Use with Claude or other MCP-capable agents:
   claude --mcp-config ket.json -p 'store a memory'
