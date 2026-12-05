@@ -879,6 +879,8 @@ fn qualify_receipt(
             ReceiptStatus::Ignored,
             Some(format!("verifier {} ignored by policy", eval.verifier_id)),
         )
+    } else if let Some(stale) = check_stale(&eval, policy) {
+        (ReceiptStatus::Stale, Some(stale))
     } else if policy.require_calibration_for.contains(&eval.verifier_class) {
         match &eval.calibration_cid {
             None => (
@@ -897,12 +899,12 @@ fn qualify_receipt(
                     )
                 } else {
                     dag.cas.get(&cid).map_err(DagError::from)?;
-                    check_freshness(&eval, policy)
+                    (ReceiptStatus::Fresh, None)
                 }
             }
         }
     } else {
-        check_freshness(&eval, policy)
+        (ReceiptStatus::Fresh, None)
     };
 
     let promoted = eval.target_edge.is_none()
@@ -925,19 +927,16 @@ fn qualify_receipt(
     })
 }
 
-fn check_freshness(eval: &Evaluation, policy: &WarrantPolicy) -> (ReceiptStatus, Option<String>) {
+fn check_stale(eval: &Evaluation, policy: &WarrantPolicy) -> Option<String> {
     if let Some(req) = &policy.required_context_cid {
         if eval.context_cid.as_deref() != Some(req.as_str()) {
-            return (
-                ReceiptStatus::Stale,
-                Some(format!(
-                    "context_cid {:?} does not match required_context_cid {req}",
-                    eval.context_cid
-                )),
-            );
+            return Some(format!(
+                "context_cid {:?} does not match required_context_cid {req}",
+                eval.context_cid
+            ));
         }
     }
-    (ReceiptStatus::Fresh, None)
+    None
 }
 
 fn derive_warrant(entries: &[EvaluationEntry], policy: &WarrantPolicy) -> Warrant {
@@ -1326,6 +1325,22 @@ mod tests {
         assert_eq!(diff.changed_count, 1);
         assert_eq!(diff.changes[0].before_warrant, Some(Warrant::VerifiedMechanical));
         assert_eq!(diff.changes[0].after_warrant, Some(Warrant::Stale));
+
+        // Even if an uncalibrated model receipt from ctx_v1 is also present,
+        // context drift to ctx_v2 must mark it Stale (not live ModelOnly).
+        let mut model_eval = Evaluation::new(
+            n.as_str(),
+            n_out.as_str(),
+            VerifierClass::Model,
+            "judge:v1",
+            Verdict::Pass,
+            vec![],
+            "model pass on old context",
+        );
+        model_eval.context_cid = Some(ctx_v1.as_str().to_string());
+        record_evaluation(&dag, &model_eval, "judge").unwrap();
+        let r2_with_model = audit_store(&dag, &pol_v2).unwrap();
+        assert_eq!(r2_with_model.node(n.as_str()).unwrap().warrant, Warrant::Stale);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
