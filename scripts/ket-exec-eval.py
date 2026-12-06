@@ -48,6 +48,7 @@ def main() -> int:
     parser.add_argument("--ket", default="ket", help="Path to ket executable")
     parser.add_argument("--ket-home", help="Optional path to .ket directory")
     parser.add_argument("--summary", help="Optional custom summary (defaults to command + exit code)")
+    parser.add_argument("--timeout", type=float, default=30.0, help="Subprocess timeout in seconds (0 disables; timeout records verdict=fail)")
     parser.add_argument("cmd", nargs=argparse.REMAINDER, help="Command to execute (prefix with --)")
     ns = parser.parse_args()
 
@@ -57,20 +58,34 @@ def main() -> int:
     if not command:
         parser.error("provide a command to execute after --")
 
-    proc = subprocess.run(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    verdict = "pass" if proc.returncode == 0 else "fail"
+    timeout = ns.timeout if ns.timeout and ns.timeout > 0 else None
+    try:
+        proc = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            check=False,
+        )
+        returncode = proc.returncode
+        out_bytes = proc.stdout or b""
+        err_bytes = proc.stderr or b""
+        timed_out = False
+    except subprocess.TimeoutExpired as exc:
+        returncode = 124
+        out_bytes = exc.stdout or b""
+        err_bytes = (exc.stderr or b"") + f"\nTIMEOUT after {timeout}s\n".encode("utf-8")
+        timed_out = True
+
+    verdict = "pass" if returncode == 0 else "fail"
 
     evidence_obj = {
         "schema": "ket.exec-evidence/v1",
         "command": command,
-        "exit_code": proc.returncode,
-        "stdout": proc.stdout.decode("utf-8", errors="replace"),
-        "stderr": proc.stderr.decode("utf-8", errors="replace"),
+        "exit_code": returncode,
+        "timed_out": timed_out,
+        "stdout": out_bytes.decode("utf-8", errors="replace"),
+        "stderr": err_bytes.decode("utf-8", errors="replace"),
     }
     evidence_bytes = json.dumps(
         evidence_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -78,7 +93,11 @@ def main() -> int:
 
     evidence_cid = run_ket(ns.ket, ns.ket_home, ["put", "-"], stdin_bytes=evidence_bytes)
 
-    summary = ns.summary or f"{' '.join(command)} -> exit {proc.returncode}"
+    summary = ns.summary or (
+        f"{' '.join(command)} -> TIMEOUT ({timeout}s)"
+        if timed_out
+        else f"{' '.join(command)} -> exit {returncode}"
+    )
     eval_args = [
         "--json",
         "eval",
@@ -105,7 +124,7 @@ def main() -> int:
 
     out = run_ket(ns.ket, ns.ket_home, eval_args)
     sys.stdout.write(out + "\n")
-    return proc.returncode
+    return returncode
 
 
 if __name__ == "__main__":
