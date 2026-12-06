@@ -22,6 +22,8 @@ pub enum McpError {
     Dag(#[from] ket_dag::DagError),
     #[error("Propagation error: {0}")]
     Propagate(#[from] ket_dag::propagate::PropagateError),
+    #[error("Evaluation error: {0}")]
+    Eval(#[from] ket_dag::eval::EvalError),
     #[error("SQL error: {0}")]
     Sql(#[from] ket_sql::SqlError),
     #[error("Agent error: {0}")]
@@ -154,6 +156,52 @@ pub fn tool_descriptors() -> Vec<ToolDescriptor> {
                     "include_intact": { "type": "boolean", "default": false }
                 },
                 "required": ["cid"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "ket_eval_record".into(),
+            description: "Record an epistemic content evaluation receipt (ket.evaluation/v1) in CAS wrapped in a non-attacking score DAG node. Separating evaluations from refutes edges lets unprivileged model reviews stay visible without polluting grounded labelling.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Target DAG node CID being evaluated" },
+                    "verifier_class": { "type": "string", "enum": ["mechanical", "human", "model"] },
+                    "verifier": { "type": "string", "minLength": 1, "description": "Stable verifier identifier (e.g. cargo-test:ket-dag, judge:v1)" },
+                    "verdict": { "type": "string", "enum": ["pass", "fail", "inconclusive"] },
+                    "evidence": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "default": [] },
+                    "context_cid": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                    "verifier_version_cid": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                    "calibration_cid": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                    "target_edge": {
+                        "type": "object",
+                        "properties": {
+                            "parent_cid": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                            "kind": { "type": "string", "enum": ["grounds", "derives", "proposes", "confirms", "refutes", "supersedes"] }
+                        },
+                        "required": ["parent_cid", "kind"],
+                        "additionalProperties": false
+                    },
+                    "summary": { "type": "string", "default": "" },
+                    "agent": { "type": "string", "default": "mcp" }
+                },
+                "required": ["target", "verifier_class", "verifier", "verdict"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "ket_dag_audit".into(),
+            description: "Two-axis audit over authoritative CAS: structural standing (in/out/contested/unknown) x epistemic warrant (verified_mechanical/verified_human/model_only/failed/stale/unverified). Pass compare_policy for an offline policy-replay diff (ket.audit-diff/v1).".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "cids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "description": "Root node CIDs (omit when all=true)" },
+                    "all": { "type": "boolean", "default": false, "description": "Audit every non-evaluation DAG node in the store" },
+                    "policy": { "type": "string", "default": "mechanical", "description": "'mechanical', 'model-consensus', or a 64-hex CAS CID of a ket.warrant-policy/v1 blob" },
+                    "compare_policy": { "type": "string", "description": "Optional second policy for offline policy-replay diff" },
+                    "support": { "type": "string", "enum": ["all", "any"] },
+                    "required_context_cid": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                },
                 "additionalProperties": false
             }),
         },
@@ -738,6 +786,237 @@ pub fn handle_tool_call(
                 &ket_cas::Cid::from(cid),
                 &options,
             )?)?)
+        }
+        "ket_eval_record" => {
+            use ket_dag::eval::{record_evaluation, Evaluation, TargetEdge, Verdict, VerifierClass};
+            let obj = params
+                .as_object()
+                .ok_or_else(|| McpError::InvalidParams("arguments must be an object".into()))?;
+            for key in obj.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "target"
+                        | "verifier_class"
+                        | "verifier"
+                        | "verdict"
+                        | "evidence"
+                        | "context_cid"
+                        | "verifier_version_cid"
+                        | "calibration_cid"
+                        | "target_edge"
+                        | "summary"
+                        | "agent"
+                ) {
+                    return Err(McpError::InvalidParams(format!("unknown argument: {key}")));
+                }
+            }
+            let req_str = |key: &str| -> Result<&str, McpError> {
+                obj.get(key)
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| McpError::InvalidParams(format!("{key} required")))
+            };
+            let opt_str = |key: &str| -> Result<Option<String>, McpError> {
+                match obj.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_str()
+                        .map(|s| Some(s.to_string()))
+                        .ok_or_else(|| McpError::InvalidParams(format!("{key} must be a string"))),
+                }
+            };
+            let target = req_str("target")?;
+            let target_cid = ket_cas::Cid::from(target);
+            if !target_cid.is_well_formed() {
+                return Err(McpError::InvalidParams(
+                    "target must be 64 lowercase hexadecimal characters".into(),
+                ));
+            }
+            let class_str = req_str("verifier_class")?;
+            let verifier_class = VerifierClass::parse(class_str).ok_or_else(|| {
+                McpError::InvalidParams(format!("unknown verifier_class: {class_str}"))
+            })?;
+            let verifier = req_str("verifier")?;
+            let verdict_str = req_str("verdict")?;
+            let verdict = Verdict::parse(verdict_str)
+                .ok_or_else(|| McpError::InvalidParams(format!("unknown verdict: {verdict_str}")))?;
+            let evidence: Vec<String> = match obj.get("evidence") {
+                None => Vec::new(),
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(String::from)
+                            .ok_or_else(|| McpError::InvalidParams("evidence items must be strings".into()))
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => {
+                    return Err(McpError::InvalidParams(
+                        "evidence must be an array of CID strings".into(),
+                    ))
+                }
+            };
+            let target_edge = match obj.get("target_edge") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<TargetEdge>(v.clone()).map_err(|e| {
+                    McpError::InvalidParams(format!("invalid target_edge: {e}"))
+                })?),
+            };
+            let summary = opt_str("summary")?.unwrap_or_default();
+            let agent = opt_str("agent")?.unwrap_or_else(|| "mcp".to_string());
+
+            let dag = ket_dag::Dag::new(cas);
+            let target_node = dag.get_node(&target_cid)?;
+            let mut eval = Evaluation::new(
+                target,
+                target_node.output_cid.as_str(),
+                verifier_class,
+                verifier,
+                verdict,
+                evidence,
+                summary,
+            );
+            eval.target_edge = target_edge;
+            eval.context_cid = opt_str("context_cid")?;
+            eval.verifier_version_cid = opt_str("verifier_version_cid")?;
+            eval.calibration_cid = opt_str("calibration_cid")?;
+
+            let recorded = record_evaluation(&dag, &eval, &agent)?;
+            Ok(serde_json::to_value(recorded)?)
+        }
+        "ket_dag_audit" => {
+            use ket_dag::eval::{audit, audit_store, diff_audits, WarrantPolicy};
+            let obj = params
+                .as_object()
+                .ok_or_else(|| McpError::InvalidParams("arguments must be an object".into()))?;
+            for key in obj.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "cids" | "all" | "policy" | "compare_policy" | "support" | "required_context_cid"
+                ) {
+                    return Err(McpError::InvalidParams(format!("unknown argument: {key}")));
+                }
+            }
+            let load_pol = |spec: &str| -> Result<WarrantPolicy, McpError> {
+                match spec {
+                    "mechanical" => Ok(WarrantPolicy::default_mechanical()),
+                    "model-consensus" => Ok(WarrantPolicy::model_consensus()),
+                    other => {
+                        let cid = ket_cas::Cid::from(other);
+                        if cid.is_well_formed() && cas.exists(&cid) {
+                            let bytes = cas.get(&cid)?;
+                            Ok(WarrantPolicy::from_bytes(&bytes)?)
+                        } else {
+                            Err(McpError::InvalidParams(format!(
+                                "unknown policy {other:?}: expected 'mechanical', 'model-consensus', or a CAS CID"
+                            )))
+                        }
+                    }
+                }
+            };
+            let support_override = match obj.get("support") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v
+                        .as_str()
+                        .ok_or_else(|| McpError::InvalidParams("support must be a string".into()))?;
+                    Some(
+                        ket_dag::label::SupportRule::parse(s)
+                            .ok_or_else(|| McpError::InvalidParams(format!("unknown support: {s}")))?,
+                    )
+                }
+            };
+            let req_ctx_override = match obj.get("required_context_cid") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v.as_str().ok_or_else(|| {
+                        McpError::InvalidParams("required_context_cid must be a string".into())
+                    })?;
+                    if !ket_cas::Cid::from(s).is_well_formed() {
+                        return Err(McpError::InvalidParams(
+                            "required_context_cid must be 64 lowercase hexadecimal characters".into(),
+                        ));
+                    }
+                    Some(s.to_string())
+                }
+            };
+            let apply_overrides = |pol: &mut WarrantPolicy| {
+                if let Some(s) = support_override {
+                    pol.label_policy.support = s;
+                }
+                if let Some(ctx) = &req_ctx_override {
+                    pol.required_context_cid = Some(ctx.clone());
+                }
+            };
+
+            let all = match obj.get("all") {
+                None => false,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| McpError::InvalidParams("all must be boolean".into()))?,
+            };
+            let cids: Vec<ket_cas::Cid> = match obj.get("cids") {
+                None => Vec::new(),
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .map(|v| {
+                        let s = v
+                            .as_str()
+                            .ok_or_else(|| McpError::InvalidParams("cids items must be strings".into()))?;
+                        let c = ket_cas::Cid::from(s);
+                        if !c.is_well_formed() {
+                            return Err(McpError::InvalidParams(format!(
+                                "invalid cid in cids: {s}"
+                            )));
+                        }
+                        Ok(c)
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => {
+                    return Err(McpError::InvalidParams("cids must be an array".into()));
+                }
+            };
+            if all && !cids.is_empty() {
+                return Err(McpError::InvalidParams(
+                    "pass either cids or all=true, not both".into(),
+                ));
+            }
+            if !all && cids.is_empty() {
+                return Err(McpError::InvalidParams(
+                    "provide non-empty cids or all=true".into(),
+                ));
+            }
+
+            let policy_spec = match obj.get("policy") {
+                None | Some(Value::Null) => "mechanical",
+                Some(v) => v
+                    .as_str()
+                    .ok_or_else(|| McpError::InvalidParams("policy must be a string".into()))?,
+            };
+            let mut pol_a = load_pol(policy_spec)?;
+            apply_overrides(&mut pol_a);
+
+            let dag = ket_dag::Dag::new(cas);
+            let rep_a = if all {
+                audit_store(&dag, &pol_a)?
+            } else {
+                audit(&dag, &cids, &pol_a)?
+            };
+
+            if let Some(cmp_v) = obj.get("compare_policy").filter(|v| !v.is_null()) {
+                let cmp_spec = cmp_v.as_str().ok_or_else(|| {
+                    McpError::InvalidParams("compare_policy must be a string".into())
+                })?;
+                let mut pol_b = load_pol(cmp_spec)?;
+                apply_overrides(&mut pol_b);
+                let rep_b = if all {
+                    audit_store(&dag, &pol_b)?
+                } else {
+                    audit(&dag, &cids, &pol_b)?
+                };
+                Ok(serde_json::to_value(diff_audits(&rep_a, &rep_b))?)
+            } else {
+                Ok(serde_json::to_value(rep_a)?)
+            }
         }
         "ket_check_drift" => {
             let path = params["path"]
@@ -1712,5 +1991,131 @@ mod tests {
             "activation_floor": 0.6,
         }))
         .is_err());
+    }
+
+    #[test]
+    fn eval_record_and_dag_audit_roundtrip_and_policy_replay_diff() {
+        let (cas, dir) = scratch_cas("eval_audit");
+        let a = call(
+            &cas,
+            "ket_store_reasoning",
+            json!({ "content": "premise A", "agent": "claude" }),
+        )
+        .unwrap()["node_cid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = call(
+            &cas,
+            "ket_store_reasoning",
+            json!({
+                "content": "conclusion B",
+                "agent": "codex",
+                "parents": [a],
+                "edge_kind": "grounds",
+            }),
+        )
+        .unwrap()["node_cid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Uncalibrated model failure stays visible without flipping standing under mechanical policy.
+        let rec = call(
+            &cas,
+            "ket_eval_record",
+            json!({
+                "target": a,
+                "verifier_class": "model",
+                "verifier": "judge:v1",
+                "verdict": "fail",
+                "summary": "looks risky",
+            }),
+        )
+        .unwrap();
+        assert!(rec["node_cid"].as_str().unwrap().len() == 64);
+
+        let audit_mech = call(
+            &cas,
+            "ket_dag_audit",
+            json!({ "cids": [b], "policy": "mechanical" }),
+        )
+        .unwrap();
+        assert_eq!(audit_mech["schema"], json!("ket.audit/v1"));
+        assert_eq!(audit_mech["counts"]["standing_model_only"], json!(1));
+        assert_eq!(audit_mech["counts"]["invalidated"], json!(0));
+
+        // Offline policy-replay diff: mechanical vs model-consensus flips both A and B.
+        let diff = call(
+            &cas,
+            "ket_dag_audit",
+            json!({
+                "cids": [b],
+                "policy": "mechanical",
+                "compare_policy": "model-consensus",
+            }),
+        )
+        .unwrap();
+        assert_eq!(diff["schema"], json!("ket.audit-diff/v1"));
+        assert_eq!(diff["changed_count"], json!(2));
+
+        // Mechanical fail promotes and cascades out to B.
+        call(
+            &cas,
+            "ket_eval_record",
+            json!({
+                "target": a,
+                "verifier_class": "mechanical",
+                "verifier": "cargo-test",
+                "verdict": "fail",
+                "summary": "unit test failed",
+            }),
+        )
+        .unwrap();
+        let audit_after = call(&cas, "ket_dag_audit", json!({ "all": true })).unwrap();
+        assert_eq!(audit_after["counts"]["invalidated"], json!(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eval_record_rejects_unknown_params_and_invalid_class() {
+        let (cas, dir) = scratch_cas("eval_reject");
+        let a = call(
+            &cas,
+            "ket_store_reasoning",
+            json!({ "content": "claim", "agent": "claude" }),
+        )
+        .unwrap()["node_cid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        assert!(call(
+            &cas,
+            "ket_eval_record",
+            json!({
+                "target": a,
+                "verifier_class": "oracle_magic",
+                "verifier": "v",
+                "verdict": "pass",
+            }),
+        )
+        .is_err());
+        assert!(call(
+            &cas,
+            "ket_eval_record",
+            json!({
+                "target": a,
+                "verifier_class": "mechanical",
+                "verifier": "v",
+                "verdict": "pass",
+                "bogus": true,
+            }),
+        )
+        .is_err());
+        assert!(call(&cas, "ket_dag_audit", json!({})).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
