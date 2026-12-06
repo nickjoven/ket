@@ -805,6 +805,7 @@ command preserves node identity. A plain `dag create` is always a new event."
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum EvalAction {
     /// Record a ket.evaluation/v1 receipt in CAS + DAG
@@ -1929,8 +1930,8 @@ fn print_audit_report(report: &ket_dag::eval::AuditReport) {
         report.counts.unknown
     );
     println!(
-        "{:<14} {:<10} {:<20} {:<12} {:<10} {}",
-        "NODE", "STANDING", "WARRANT", "AGENT", "EVALS", "PROMOTED"
+        "{:<14} {:<10} {:<20} {:<12} {:<10} PROMOTED",
+        "NODE", "STANDING", "WARRANT", "AGENT", "EVALS"
     );
     for n in &report.nodes {
         let standing = serde_json::to_string(&n.standing)

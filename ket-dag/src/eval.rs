@@ -1193,12 +1193,12 @@ mod tests {
         record_evaluation(&dag, &eval, "llm-judge").unwrap();
 
         // ket.labelling/v1 is completely unaffected.
-        let lbl = crate::label::label(&dag, &[b.clone()], &Policy::default()).unwrap();
+        let lbl = crate::label::label(&dag, std::slice::from_ref(&b), &Policy::default()).unwrap();
         assert_eq!(lbl.label_of(&a), Some(Label::In));
         assert_eq!(lbl.label_of(&b), Some(Label::In));
 
         // Under default mechanical policy, A stays `in` with warrant `model_only`.
-        let report = audit(&dag, &[b.clone()], &WarrantPolicy::default_mechanical()).unwrap();
+        let report = audit(&dag, std::slice::from_ref(&b), &WarrantPolicy::default_mechanical()).unwrap();
         assert_eq!(report.node(a.as_str()).unwrap().standing, Label::In);
         assert_eq!(report.node(a.as_str()).unwrap().warrant, Warrant::ModelOnly);
         assert_eq!(report.node(b.as_str()).unwrap().standing, Label::In);
@@ -1207,7 +1207,7 @@ mod tests {
         assert_eq!(report.counts.standing_unverified, 1);
 
         // Under model_consensus policy, the same stored graph promotes the model fail!
-        let report_mc = audit(&dag, &[b.clone()], &WarrantPolicy::model_consensus()).unwrap();
+        let report_mc = audit(&dag, std::slice::from_ref(&b), &WarrantPolicy::model_consensus()).unwrap();
         assert_eq!(report_mc.node(a.as_str()).unwrap().standing, Label::Out);
         assert_eq!(report_mc.node(a.as_str()).unwrap().warrant, Warrant::Failed);
         assert_eq!(report_mc.node(b.as_str()).unwrap().standing, Label::Out);
@@ -1535,5 +1535,455 @@ mod tests {
         assert_eq!(aud.node(a.as_str()).unwrap().warrant, Warrant::Failed);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- 400-graph property test against an independent naive oracle --------
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() as usize) % n
+        }
+        fn chance(&mut self, num: usize, den: usize) -> bool {
+            self.below(den) < num
+        }
+    }
+
+    /// Independent naive sweep-to-fixpoint oracle sharing no engine code with
+    /// `build_audit` / `Labelling`.
+    fn naive_audit(
+        dag: &Dag,
+        subject_nodes: &BTreeMap<String, DagNode>,
+        eval_nodes: &[(String, DagNode, Evaluation)],
+        policy: &WarrantPolicy,
+    ) -> BTreeMap<String, (Label, Warrant, BTreeSet<String>)> {
+        let mut by_target: BTreeMap<String, Vec<(String, &Evaluation, ReceiptStatus, bool)>> =
+            BTreeMap::new();
+        let mut promoted_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+        for (ev_cid, _, ev) in eval_nodes {
+            let Some(target_node) = subject_nodes.get(&ev.target_node_cid) else {
+                continue;
+            };
+            let mut valid = ev.target_output_cid == target_node.output_cid.as_str();
+            if valid {
+                for blob in &ev.evidence_cids {
+                    if !dag.cas.exists(&Cid::from(blob.as_str())) {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            let status = if !valid {
+                ReceiptStatus::Invalid
+            } else if policy.ignore_verifiers.contains(&ev.verifier_id) {
+                ReceiptStatus::Ignored
+            } else if let Some(req) = &policy.required_context_cid {
+                if ev.context_cid.as_deref() != Some(req.as_str()) {
+                    ReceiptStatus::Stale
+                } else if policy.require_calibration_for.contains(&ev.verifier_class)
+                    && !ev
+                        .calibration_cid
+                        .as_deref()
+                        .is_some_and(|c| dag.cas.exists(&Cid::from(c)))
+                {
+                    ReceiptStatus::Uncalibrated
+                } else {
+                    ReceiptStatus::Fresh
+                }
+            } else if policy.require_calibration_for.contains(&ev.verifier_class)
+                && !ev
+                    .calibration_cid
+                    .as_deref()
+                    .is_some_and(|c| dag.cas.exists(&Cid::from(c)))
+            {
+                ReceiptStatus::Uncalibrated
+            } else {
+                ReceiptStatus::Fresh
+            };
+
+            let promoted = ev.target_edge.is_none()
+                && status == ReceiptStatus::Fresh
+                && ev.verdict == Verdict::Fail
+                && policy.promote_fail_to_attack.contains(&ev.verifier_class);
+            if promoted {
+                promoted_targets
+                    .entry(ev.target_node_cid.clone())
+                    .or_default()
+                    .insert(ev_cid.clone());
+            }
+            by_target
+                .entry(ev.target_node_cid.clone())
+                .or_default()
+                .push((ev_cid.clone(), ev, status, promoted));
+        }
+
+        // Build raw support/attack adjacency over subject nodes.
+        let mut support_present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut support_missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut attackers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for cid in subject_nodes.keys() {
+            support_present.insert(cid.clone(), BTreeSet::new());
+            support_missing.insert(cid.clone(), BTreeSet::new());
+            attackers.insert(cid.clone(), BTreeSet::new());
+        }
+        for (cid, node) in subject_nodes {
+            let ignored = policy.label_policy.ignore_attacks_by.contains(&node.agent);
+            for (p, kind) in node.parent_links() {
+                let ps = p.as_str().to_string();
+                match kind {
+                    EdgeKind::Grounds | EdgeKind::Derives => {
+                        if subject_nodes.contains_key(&ps) {
+                            support_present.get_mut(cid).unwrap().insert(ps);
+                        } else {
+                            support_missing.get_mut(cid).unwrap().insert(ps);
+                        }
+                    }
+                    EdgeKind::Refutes if !ignored && subject_nodes.contains_key(&ps) => {
+                        attackers.get_mut(&ps).unwrap().insert(cid.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Naive least fixed point for In / Out.
+        let mut labels: BTreeMap<String, Label> = BTreeMap::new();
+        loop {
+            let mut changed = false;
+            for cid in subject_nodes.keys() {
+                if labels.contains_key(cid) {
+                    continue;
+                }
+                let sp = &support_present[cid];
+                let sm = &support_missing[cid];
+                let att = &attackers[cid];
+                let has_promoted = promoted_targets
+                    .get(cid)
+                    .is_some_and(|s| !s.is_empty());
+                let total = sp.len() + sm.len();
+                let support_out_cnt = sp
+                    .iter()
+                    .filter(|p| labels.get(*p) == Some(&Label::Out))
+                    .count();
+                let support_in_cnt = sp
+                    .iter()
+                    .filter(|p| labels.get(*p) == Some(&Label::In))
+                    .count();
+                let attacker_in = has_promoted
+                    || att.iter().any(|a| labels.get(a) == Some(&Label::In));
+                let all_attackers_out = !has_promoted
+                    && att.iter().all(|a| labels.get(a) == Some(&Label::Out));
+
+                let fallen = match policy.label_policy.support {
+                    crate::label::SupportRule::All => support_out_cnt > 0,
+                    crate::label::SupportRule::Any => total > 0 && support_out_cnt == total,
+                };
+                let stands = match policy.label_policy.support {
+                    crate::label::SupportRule::All => support_in_cnt == total,
+                    crate::label::SupportRule::Any => total == 0 || support_in_cnt > 0,
+                };
+                if attacker_in || fallen {
+                    labels.insert(cid.clone(), Label::Out);
+                    changed = true;
+                } else if stands && all_attackers_out {
+                    labels.insert(cid.clone(), Label::In);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // Naive gap sweep for Unknown, rest Contested.
+        loop {
+            let mut changed = false;
+            for cid in subject_nodes.keys() {
+                if labels.contains_key(cid) {
+                    continue;
+                }
+                let sp = &support_present[cid];
+                let sm = &support_missing[cid];
+                let att = &attackers[cid];
+                let support_open = match policy.label_policy.support {
+                    crate::label::SupportRule::All => true,
+                    crate::label::SupportRule::Any => {
+                        !sp.iter().any(|p| labels.get(p) == Some(&Label::In))
+                    }
+                };
+                let gap = (support_open
+                    && (!sm.is_empty()
+                        || sp.iter().any(|p| labels.get(p) == Some(&Label::Unknown))))
+                    || att.iter().any(|a| labels.get(a) == Some(&Label::Unknown));
+                if gap {
+                    labels.insert(cid.clone(), Label::Unknown);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for cid in subject_nodes.keys() {
+            labels.entry(cid.clone()).or_insert(Label::Contested);
+        }
+
+        // Compute warrants naively.
+        let mut out = BTreeMap::new();
+        for cid in subject_nodes.keys() {
+            let list = by_target.get(cid).map(Vec::as_slice).unwrap_or(&[]);
+            let node_list: Vec<_> = list
+                .iter()
+                .filter(|(_, ev, _, _)| ev.target_edge.is_none())
+                .collect();
+            let warrant = if node_list.iter().any(|(_, ev, st, _)| {
+                *st == ReceiptStatus::Fresh
+                    && ev.verdict == Verdict::Fail
+                    && policy.trusted_warrant_classes.contains(&ev.verifier_class)
+            }) {
+                Warrant::Failed
+            } else if policy
+                .trusted_warrant_classes
+                .contains(&VerifierClass::Mechanical)
+                && node_list.iter().any(|(_, ev, st, _)| {
+                    *st == ReceiptStatus::Fresh
+                        && ev.verdict == Verdict::Pass
+                        && ev.verifier_class == VerifierClass::Mechanical
+                })
+            {
+                Warrant::VerifiedMechanical
+            } else if policy
+                .trusted_warrant_classes
+                .contains(&VerifierClass::Human)
+                && node_list.iter().any(|(_, ev, st, _)| {
+                    *st == ReceiptStatus::Fresh
+                        && ev.verdict == Verdict::Pass
+                        && ev.verifier_class == VerifierClass::Human
+                })
+            {
+                Warrant::VerifiedHuman
+            } else if node_list.iter().any(|(_, ev, st, _)| {
+                ev.verifier_class == VerifierClass::Model
+                    && matches!(st, ReceiptStatus::Fresh | ReceiptStatus::Uncalibrated)
+                    && matches!(ev.verdict, Verdict::Pass | Verdict::Fail)
+            }) {
+                Warrant::ModelOnly
+            } else if node_list.iter().any(|(_, _, st, _)| *st == ReceiptStatus::Stale) {
+                Warrant::Stale
+            } else {
+                Warrant::Unverified
+            };
+            let prom = promoted_targets.get(cid).cloned().unwrap_or_default();
+            out.insert(cid.clone(), (labels[cid], warrant, prom));
+        }
+        out
+    }
+
+    #[test]
+    fn generated_400_graphs_match_naive_oracle_across_four_warrant_policies() {
+        let mut rng = Rng(0x2026_1206_CAFE_BABE);
+        let mut seen_labels: BTreeSet<Label> = BTreeSet::new();
+        let mut seen_warrants: BTreeSet<Warrant> = BTreeSet::new();
+        let mut saw_promoted_reinstatement = false;
+
+        let agents = ["claude", "codex", "noisy-agent"];
+        let verifiers = ["cargo-test", "human-review", "llm-judge", "noisy-bot"];
+        let classes = [
+            VerifierClass::Mechanical,
+            VerifierClass::Human,
+            VerifierClass::Model,
+        ];
+        let verdicts = [Verdict::Pass, Verdict::Fail, Verdict::Inconclusive];
+
+        for g_idx in 0..400 {
+            let (dir, cas) = temp_store(&format!("prop400_{g_idx}"));
+            let dag = Dag::new(&cas);
+
+            let ctx1 = cas.put(b"{\"ctx\":1}").unwrap();
+            let ctx2 = cas.put(b"{\"ctx\":2}").unwrap();
+            let cal_blob = cas.put(b"{\"cal\":true}").unwrap();
+            let missing_parent = ket_cas::hash_bytes(format!("missing-{g_idx}").as_bytes());
+
+            let n_nodes = 5 + rng.below(7); // 5..=11 subject nodes
+            let mut created: Vec<(Cid, Cid)> = Vec::with_capacity(n_nodes);
+            let mut subject_nodes: BTreeMap<String, DagNode> = BTreeMap::new();
+
+            for i in 0..n_nodes {
+                let mut links: Vec<(Cid, EdgeKind)> = Vec::new();
+                for (prev_cid, _) in &created {
+                    if rng.chance(1, 3) {
+                        let kind = match rng.below(6) {
+                            0 => EdgeKind::Grounds,
+                            1 => EdgeKind::Derives,
+                            2 => EdgeKind::Refutes,
+                            3 => EdgeKind::Proposes,
+                            4 => EdgeKind::Confirms,
+                            _ => EdgeKind::Supersedes,
+                        };
+                        links.push((prev_cid.clone(), kind));
+                    }
+                }
+                if i > 0 && rng.chance(1, 10) {
+                    links.push((missing_parent.clone(), EdgeKind::Grounds));
+                }
+                let out = cas.put(format!("g{g_idx}-n{i}").as_bytes()).unwrap();
+                let agent = agents[rng.below(agents.len())];
+                let node = DagNode::new_typed(NodeKind::Reasoning, links, out.clone(), agent);
+                let cid = dag.put_node(&node).unwrap();
+                subject_nodes.insert(cid.as_str().to_string(), node);
+                created.push((cid, out));
+            }
+
+            // Inject an occasional mutual standoff pair so Contested is thoroughly exercised.
+            if g_idx % 8 == 0 && created.len() >= 2 {
+                let (p0, _) = &created[0];
+                let (p1, _) = &created[1];
+                let o_a = cas.put(format!("standoff-a-{g_idx}").as_bytes()).unwrap();
+                let n_a = DagNode::new_typed(
+                    NodeKind::Reasoning,
+                    vec![(p0.clone(), EdgeKind::Grounds), (p1.clone(), EdgeKind::Refutes)],
+                    o_a.clone(),
+                    "claude",
+                );
+                let c_a = dag.put_node(&n_a).unwrap();
+                subject_nodes.insert(c_a.as_str().to_string(), n_a);
+
+                let o_b = cas.put(format!("standoff-b-{g_idx}").as_bytes()).unwrap();
+                let n_b = DagNode::new_typed(
+                    NodeKind::Reasoning,
+                    vec![(p1.clone(), EdgeKind::Grounds), (p0.clone(), EdgeKind::Refutes)],
+                    o_b.clone(),
+                    "codex",
+                );
+                let c_b = dag.put_node(&n_b).unwrap();
+                subject_nodes.insert(c_b.as_str().to_string(), n_b);
+                created.push((c_a, o_a));
+                created.push((c_b, o_b));
+            }
+
+            // Attach 0..=2 random evaluations per subject node.
+            let mut eval_nodes: Vec<(String, DagNode, Evaluation)> = Vec::new();
+            for (target_cid, target_out) in &created {
+                let k_evals = rng.below(3);
+                for e_idx in 0..k_evals {
+                    let cls = classes[rng.below(classes.len())];
+                    let verd = verdicts[rng.below(verdicts.len())];
+                    let ver_id = verifiers[rng.below(verifiers.len())];
+                    let mut ev = Evaluation::new(
+                        target_cid.as_str(),
+                        target_out.as_str(),
+                        cls,
+                        ver_id,
+                        verd,
+                        vec![],
+                        format!("g{g_idx}-e{e_idx}"),
+                    );
+                    ev.context_cid = match rng.below(3) {
+                        0 => Some(ctx1.as_str().to_string()),
+                        1 => Some(ctx2.as_str().to_string()),
+                        _ => None,
+                    };
+                    if cls == VerifierClass::Model && rng.chance(1, 2) {
+                        ev.calibration_cid = Some(cal_blob.as_str().to_string());
+                    }
+                    let rec = record_evaluation(&dag, &ev, "tester").unwrap();
+                    let wnode = dag.get_node(&Cid::from(rec.node_cid.as_str())).unwrap();
+                    eval_nodes.push((rec.node_cid, wnode, ev));
+                }
+            }
+
+            // Build 4 distinct policies.
+            let p_mech = WarrantPolicy::default_mechanical();
+            let p_mc = WarrantPolicy::model_consensus();
+
+            let mut p_any_ctx = WarrantPolicy::default_mechanical();
+            p_any_ctx.label_policy.support = crate::label::SupportRule::Any;
+            p_any_ctx
+                .label_policy
+                .ignore_attacks_by
+                .insert("noisy-agent".to_string());
+            p_any_ctx.required_context_cid = Some(ctx1.as_str().to_string());
+            p_any_ctx.ignore_verifiers.insert("noisy-bot".to_string());
+
+            let mut p_noprom = WarrantPolicy::default_mechanical();
+            p_noprom.promote_fail_to_attack.clear();
+
+            let r_mech = audit_store(&dag, &p_mech).unwrap();
+            let r_mc = audit_store(&dag, &p_mc).unwrap();
+            let r_any = audit_store(&dag, &p_any_ctx).unwrap();
+            let r_noprom = audit_store(&dag, &p_noprom).unwrap();
+
+            for (pol, rep) in [
+                (&p_mech, &r_mech),
+                (&p_mc, &r_mc),
+                (&p_any_ctx, &r_any),
+                (&p_noprom, &r_noprom),
+            ] {
+                let oracle = naive_audit(&dag, &subject_nodes, &eval_nodes, pol);
+                assert_eq!(rep.nodes.len(), oracle.len(), "graph {g_idx} node count mismatch");
+                for n in &rep.nodes {
+                    let (want_s, want_w, want_p) = &oracle[&n.cid];
+                    assert_eq!(n.standing, *want_s, "graph {g_idx} node {} standing mismatch", n.cid);
+                    assert_eq!(n.warrant, *want_w, "graph {g_idx} node {} warrant mismatch", n.cid);
+                    let got_p: BTreeSet<String> = n.promoted_failures.iter().cloned().collect();
+                    assert_eq!(got_p, *want_p, "graph {g_idx} node {} promoted mismatch", n.cid);
+                    seen_labels.insert(n.standing);
+                    seen_warrants.insert(n.warrant);
+                }
+            }
+
+            // Empty promotion must match ket.labelling/v1 on standing for every subject node.
+            let lbl_v1 = crate::label::label_store(&dag, &p_noprom.label_policy).unwrap();
+            for n in &r_noprom.nodes {
+                assert_eq!(
+                    lbl_v1.label_of(&Cid::from(n.cid.as_str())),
+                    Some(n.standing),
+                    "graph {g_idx}: empty promote_fail_to_attack diverged from ket.labelling/v1"
+                );
+            }
+
+            // Check whether any node was reinstated from Out -> In via a promoted mechanical failure!
+            for n in &r_mech.nodes {
+                let without_prom = r_noprom.node(&n.cid).unwrap().standing;
+                if without_prom == Label::Out && n.standing == Label::In {
+                    saw_promoted_reinstatement = true;
+                }
+            }
+
+            // diff_audits symmetry check.
+            let d_ab = diff_audits(&r_mech, &r_mc);
+            let d_ba = diff_audits(&r_mc, &r_mech);
+            assert_eq!(d_ab.changed_count, d_ba.changed_count);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // Coverage assertions: every label, every warrant, and promoted reinstatement must occur.
+        for l in [Label::In, Label::Out, Label::Contested, Label::Unknown] {
+            assert!(seen_labels.contains(&l), "400 graphs never reached label {l:?}");
+        }
+        for w in [
+            Warrant::VerifiedMechanical,
+            Warrant::VerifiedHuman,
+            Warrant::ModelOnly,
+            Warrant::Failed,
+            Warrant::Stale,
+            Warrant::Unverified,
+        ] {
+            assert!(seen_warrants.contains(&w), "400 graphs never reached warrant {w:?}");
+        }
+        assert!(
+            saw_promoted_reinstatement,
+            "400 graphs never exercised promoted-failure reinstatement"
+        );
     }
 }
