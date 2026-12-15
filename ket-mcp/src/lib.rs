@@ -893,7 +893,9 @@ pub fn handle_tool_call(
             )?)?)
         }
         "ket_eval_record" => {
-            use ket_dag::eval::{record_evaluation, Evaluation, TargetEdge, Verdict, VerifierClass};
+            use ket_dag::eval::{
+                record_evaluation, Evaluation, TargetEdge, Verdict, VerifierClass,
+            };
             let obj = params
                 .as_object()
                 .ok_or_else(|| McpError::InvalidParams("arguments must be an object".into()))?;
@@ -942,16 +944,17 @@ pub fn handle_tool_call(
             })?;
             let verifier = req_str("verifier")?;
             let verdict_str = req_str("verdict")?;
-            let verdict = Verdict::parse(verdict_str)
-                .ok_or_else(|| McpError::InvalidParams(format!("unknown verdict: {verdict_str}")))?;
+            let verdict = Verdict::parse(verdict_str).ok_or_else(|| {
+                McpError::InvalidParams(format!("unknown verdict: {verdict_str}"))
+            })?;
             let evidence: Vec<String> = match obj.get("evidence") {
                 None => Vec::new(),
                 Some(Value::Array(arr)) => arr
                     .iter()
                     .map(|v| {
-                        v.as_str()
-                            .map(String::from)
-                            .ok_or_else(|| McpError::InvalidParams("evidence items must be strings".into()))
+                        v.as_str().map(String::from).ok_or_else(|| {
+                            McpError::InvalidParams("evidence items must be strings".into())
+                        })
                     })
                     .collect::<Result<_, _>>()?,
                 Some(_) => {
@@ -960,12 +963,13 @@ pub fn handle_tool_call(
                     ))
                 }
             };
-            let target_edge = match obj.get("target_edge") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(serde_json::from_value::<TargetEdge>(v.clone()).map_err(|e| {
-                    McpError::InvalidParams(format!("invalid target_edge: {e}"))
-                })?),
-            };
+            let target_edge =
+                match obj.get("target_edge") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(serde_json::from_value::<TargetEdge>(v.clone()).map_err(
+                        |e| McpError::InvalidParams(format!("invalid target_edge: {e}")),
+                    )?),
+                };
             let summary = opt_str("summary")?.unwrap_or_default();
             let agent = opt_str("agent")?.unwrap_or_else(|| "mcp".to_string());
 
@@ -996,7 +1000,12 @@ pub fn handle_tool_call(
             for key in obj.keys() {
                 if !matches!(
                     key.as_str(),
-                    "cids" | "all" | "policy" | "compare_policy" | "support" | "required_context_cid"
+                    "cids"
+                        | "all"
+                        | "policy"
+                        | "compare_policy"
+                        | "support"
+                        | "required_context_cid"
                 ) {
                     return Err(McpError::InvalidParams(format!("unknown argument: {key}")));
                 }
@@ -1018,18 +1027,18 @@ pub fn handle_tool_call(
                     }
                 }
             };
-            let support_override = match obj.get("support") {
-                None | Some(Value::Null) => None,
-                Some(v) => {
-                    let s = v
-                        .as_str()
-                        .ok_or_else(|| McpError::InvalidParams("support must be a string".into()))?;
-                    Some(
-                        ket_dag::label::SupportRule::parse(s)
-                            .ok_or_else(|| McpError::InvalidParams(format!("unknown support: {s}")))?,
-                    )
-                }
-            };
+            let support_override =
+                match obj.get("support") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let s = v.as_str().ok_or_else(|| {
+                            McpError::InvalidParams("support must be a string".into())
+                        })?;
+                        Some(ket_dag::label::SupportRule::parse(s).ok_or_else(|| {
+                            McpError::InvalidParams(format!("unknown support: {s}"))
+                        })?)
+                    }
+                };
             let req_ctx_override = match obj.get("required_context_cid") {
                 None | Some(Value::Null) => None,
                 Some(v) => {
@@ -1038,7 +1047,8 @@ pub fn handle_tool_call(
                     })?;
                     if !ket_cas::Cid::from(s).is_well_formed() {
                         return Err(McpError::InvalidParams(
-                            "required_context_cid must be 64 lowercase hexadecimal characters".into(),
+                            "required_context_cid must be 64 lowercase hexadecimal characters"
+                                .into(),
                         ));
                     }
                     Some(s.to_string())
@@ -1064,9 +1074,9 @@ pub fn handle_tool_call(
                 Some(Value::Array(arr)) => arr
                     .iter()
                     .map(|v| {
-                        let s = v
-                            .as_str()
-                            .ok_or_else(|| McpError::InvalidParams("cids items must be strings".into()))?;
+                        let s = v.as_str().ok_or_else(|| {
+                            McpError::InvalidParams("cids items must be strings".into())
+                        })?;
                         let c = ket_cas::Cid::from(s);
                         if !c.is_well_formed() {
                             return Err(McpError::InvalidParams(format!(

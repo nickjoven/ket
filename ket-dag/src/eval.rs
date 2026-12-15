@@ -23,8 +23,7 @@ use ket_cas::Cid;
 use serde::{Deserialize, Serialize};
 
 use crate::label::{
-    claim_label, ClaimLabel, Label, LabelCounts, LabelError, Labelling, Policy, PolicyRecord,
-    World,
+    claim_label, ClaimLabel, Label, LabelCounts, LabelError, Labelling, Policy, PolicyRecord, World,
 };
 use crate::propagate::read_node;
 use crate::{Dag, DagError, DagNode, EdgeKind, NodeKind};
@@ -749,10 +748,7 @@ pub fn diff_audits(a: &AuditReport, b: &AuditReport) -> AuditDiff {
         let wa = na.map(|n| n.warrant);
         let wb = nb.map(|n| n.warrant);
         if sa != sb || wa != wb {
-            let output_cid = nb
-                .or(na)
-                .map(|n| n.output_cid.clone())
-                .unwrap_or_default();
+            let output_cid = nb.or(na).map(|n| n.output_cid.clone()).unwrap_or_default();
             changes.push(AuditChange {
                 cid: (*cid).to_string(),
                 output_cid,
@@ -816,10 +812,7 @@ fn qualify_receipt(
     target_node: &DagNode,
     policy: &WarrantPolicy,
 ) -> Result<EvaluationEntry, EvalError> {
-    let raw = dag
-        .cas
-        .get(&eval_node.output_cid)
-        .map_err(DagError::from)?;
+    let raw = dag.cas.get(&eval_node.output_cid).map_err(DagError::from)?;
     let eval = match Evaluation::from_bytes(&raw) {
         Ok(e) => e,
         Err(err) => {
@@ -881,7 +874,10 @@ fn qualify_receipt(
         )
     } else if let Some(stale) = check_stale(&eval, policy) {
         (ReceiptStatus::Stale, Some(stale))
-    } else if policy.require_calibration_for.contains(&eval.verifier_class) {
+    } else if policy
+        .require_calibration_for
+        .contains(&eval.verifier_class)
+    {
         match &eval.calibration_cid {
             None => (
                 ReceiptStatus::Uncalibrated,
@@ -1151,10 +1147,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_store(name: &str) -> (PathBuf, CasStore) {
-        let dir = std::env::temp_dir().join(format!(
-            "ket_eval_test_{name}_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("ket_eval_test_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cas = CasStore::init(&dir).unwrap();
         (dir, cas)
@@ -1178,7 +1171,12 @@ mod tests {
         let dag = Dag::new(&cas);
 
         let (a, a_out) = make_node(&dag, b"claim A", vec![], "claude");
-        let (b, _b_out) = make_node(&dag, b"claim B", vec![(a.clone(), EdgeKind::Grounds)], "codex");
+        let (b, _b_out) = make_node(
+            &dag,
+            b"claim B",
+            vec![(a.clone(), EdgeKind::Grounds)],
+            "codex",
+        );
 
         let ev_blob = cas.put(b"llm critique: looks shaky").unwrap();
         let eval = Evaluation::new(
@@ -1198,16 +1196,29 @@ mod tests {
         assert_eq!(lbl.label_of(&b), Some(Label::In));
 
         // Under default mechanical policy, A stays `in` with warrant `model_only`.
-        let report = audit(&dag, std::slice::from_ref(&b), &WarrantPolicy::default_mechanical()).unwrap();
+        let report = audit(
+            &dag,
+            std::slice::from_ref(&b),
+            &WarrantPolicy::default_mechanical(),
+        )
+        .unwrap();
         assert_eq!(report.node(a.as_str()).unwrap().standing, Label::In);
         assert_eq!(report.node(a.as_str()).unwrap().warrant, Warrant::ModelOnly);
         assert_eq!(report.node(b.as_str()).unwrap().standing, Label::In);
-        assert_eq!(report.node(b.as_str()).unwrap().warrant, Warrant::Unverified);
+        assert_eq!(
+            report.node(b.as_str()).unwrap().warrant,
+            Warrant::Unverified
+        );
         assert_eq!(report.counts.standing_model_only, 1);
         assert_eq!(report.counts.standing_unverified, 1);
 
         // Under model_consensus policy, the same stored graph promotes the model fail!
-        let report_mc = audit(&dag, std::slice::from_ref(&b), &WarrantPolicy::model_consensus()).unwrap();
+        let report_mc = audit(
+            &dag,
+            std::slice::from_ref(&b),
+            &WarrantPolicy::model_consensus(),
+        )
+        .unwrap();
         assert_eq!(report_mc.node(a.as_str()).unwrap().standing, Label::Out);
         assert_eq!(report_mc.node(a.as_str()).unwrap().warrant, Warrant::Failed);
         assert_eq!(report_mc.node(b.as_str()).unwrap().standing, Label::Out);
@@ -1241,7 +1252,10 @@ mod tests {
         let before = audit_store(&dag, &WarrantPolicy::default_mechanical()).unwrap();
         assert_eq!(before.node(base.as_str()).unwrap().standing, Label::Out);
         assert_eq!(before.node(attacker.as_str()).unwrap().standing, Label::In);
-        assert_eq!(before.node(downstream.as_str()).unwrap().standing, Label::In);
+        assert_eq!(
+            before.node(downstream.as_str()).unwrap().standing,
+            Label::In
+        );
 
         // Mechanical test fails on attacker -> attacker becomes out, downstream becomes out,
         // and base is reinstated to in!
@@ -1272,8 +1286,14 @@ mod tests {
 
         let after = audit_store(&dag, &WarrantPolicy::default_mechanical()).unwrap();
         assert_eq!(after.node(attacker.as_str()).unwrap().standing, Label::Out);
-        assert_eq!(after.node(attacker.as_str()).unwrap().warrant, Warrant::Failed);
-        assert_eq!(after.node(downstream.as_str()).unwrap().standing, Label::Out);
+        assert_eq!(
+            after.node(attacker.as_str()).unwrap().warrant,
+            Warrant::Failed
+        );
+        assert_eq!(
+            after.node(downstream.as_str()).unwrap().standing,
+            Label::Out
+        );
         assert_eq!(after.node(base.as_str()).unwrap().standing, Label::In);
         assert_eq!(
             after.node(base.as_str()).unwrap().warrant,
@@ -1323,7 +1343,10 @@ mod tests {
 
         let diff = diff_audits(&r1, &r2);
         assert_eq!(diff.changed_count, 1);
-        assert_eq!(diff.changes[0].before_warrant, Some(Warrant::VerifiedMechanical));
+        assert_eq!(
+            diff.changes[0].before_warrant,
+            Some(Warrant::VerifiedMechanical)
+        );
         assert_eq!(diff.changes[0].after_warrant, Some(Warrant::Stale));
 
         // Even if an uncalibrated model receipt from ctx_v1 is also present,
@@ -1340,7 +1363,10 @@ mod tests {
         model_eval.context_cid = Some(ctx_v1.as_str().to_string());
         record_evaluation(&dag, &model_eval, "judge").unwrap();
         let r2_with_model = audit_store(&dag, &pol_v2).unwrap();
-        assert_eq!(r2_with_model.node(n.as_str()).unwrap().warrant, Warrant::Stale);
+        assert_eq!(
+            r2_with_model.node(n.as_str()).unwrap().warrant,
+            Warrant::Stale
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1440,8 +1466,14 @@ mod tests {
         let report = audit_store(&dag, &WarrantPolicy::default_mechanical()).unwrap();
         assert_eq!(report.convergent_claims.len(), 1);
         assert_eq!(report.convergent_claims[0].label, Label::In);
-        assert_eq!(report.node(n1.as_str()).unwrap().warrant, Warrant::ModelOnly);
-        assert_eq!(report.node(n2.as_str()).unwrap().warrant, Warrant::Unverified);
+        assert_eq!(
+            report.node(n1.as_str()).unwrap().warrant,
+            Warrant::ModelOnly
+        );
+        assert_eq!(
+            report.node(n2.as_str()).unwrap().warrant,
+            Warrant::Unverified
+        );
         assert_eq!(report.counts.standing_verified, 0);
         assert_eq!(report.counts.standing_model_only, 1);
         assert_eq!(report.counts.standing_unverified, 1);
@@ -1666,9 +1698,7 @@ mod tests {
                 let sp = &support_present[cid];
                 let sm = &support_missing[cid];
                 let att = &attackers[cid];
-                let has_promoted = promoted_targets
-                    .get(cid)
-                    .is_some_and(|s| !s.is_empty());
+                let has_promoted = promoted_targets.get(cid).is_some_and(|s| !s.is_empty());
                 let total = sp.len() + sm.len();
                 let support_out_cnt = sp
                     .iter()
@@ -1678,10 +1708,10 @@ mod tests {
                     .iter()
                     .filter(|p| labels.get(*p) == Some(&Label::In))
                     .count();
-                let attacker_in = has_promoted
-                    || att.iter().any(|a| labels.get(a) == Some(&Label::In));
-                let all_attackers_out = !has_promoted
-                    && att.iter().all(|a| labels.get(a) == Some(&Label::Out));
+                let attacker_in =
+                    has_promoted || att.iter().any(|a| labels.get(a) == Some(&Label::In));
+                let all_attackers_out =
+                    !has_promoted && att.iter().all(|a| labels.get(a) == Some(&Label::Out));
 
                 let fallen = match policy.label_policy.support {
                     crate::label::SupportRule::All => support_out_cnt > 0,
@@ -1777,7 +1807,10 @@ mod tests {
                     && matches!(ev.verdict, Verdict::Pass | Verdict::Fail)
             }) {
                 Warrant::ModelOnly
-            } else if node_list.iter().any(|(_, _, st, _)| *st == ReceiptStatus::Stale) {
+            } else if node_list
+                .iter()
+                .any(|(_, _, st, _)| *st == ReceiptStatus::Stale)
+            {
                 Warrant::Stale
             } else {
                 Warrant::Unverified
@@ -1850,7 +1883,10 @@ mod tests {
                 let o_a = cas.put(format!("standoff-a-{g_idx}").as_bytes()).unwrap();
                 let n_a = DagNode::new_typed(
                     NodeKind::Reasoning,
-                    vec![(p0.clone(), EdgeKind::Grounds), (p1.clone(), EdgeKind::Refutes)],
+                    vec![
+                        (p0.clone(), EdgeKind::Grounds),
+                        (p1.clone(), EdgeKind::Refutes),
+                    ],
                     o_a.clone(),
                     "claude",
                 );
@@ -1860,7 +1896,10 @@ mod tests {
                 let o_b = cas.put(format!("standoff-b-{g_idx}").as_bytes()).unwrap();
                 let n_b = DagNode::new_typed(
                     NodeKind::Reasoning,
-                    vec![(p1.clone(), EdgeKind::Grounds), (p0.clone(), EdgeKind::Refutes)],
+                    vec![
+                        (p1.clone(), EdgeKind::Grounds),
+                        (p0.clone(), EdgeKind::Refutes),
+                    ],
                     o_b.clone(),
                     "codex",
                 );
@@ -1929,13 +1968,29 @@ mod tests {
                 (&p_noprom, &r_noprom),
             ] {
                 let oracle = naive_audit(&dag, &subject_nodes, &eval_nodes, pol);
-                assert_eq!(rep.nodes.len(), oracle.len(), "graph {g_idx} node count mismatch");
+                assert_eq!(
+                    rep.nodes.len(),
+                    oracle.len(),
+                    "graph {g_idx} node count mismatch"
+                );
                 for n in &rep.nodes {
                     let (want_s, want_w, want_p) = &oracle[&n.cid];
-                    assert_eq!(n.standing, *want_s, "graph {g_idx} node {} standing mismatch", n.cid);
-                    assert_eq!(n.warrant, *want_w, "graph {g_idx} node {} warrant mismatch", n.cid);
+                    assert_eq!(
+                        n.standing, *want_s,
+                        "graph {g_idx} node {} standing mismatch",
+                        n.cid
+                    );
+                    assert_eq!(
+                        n.warrant, *want_w,
+                        "graph {g_idx} node {} warrant mismatch",
+                        n.cid
+                    );
                     let got_p: BTreeSet<String> = n.promoted_failures.iter().cloned().collect();
-                    assert_eq!(got_p, *want_p, "graph {g_idx} node {} promoted mismatch", n.cid);
+                    assert_eq!(
+                        got_p, *want_p,
+                        "graph {g_idx} node {} promoted mismatch",
+                        n.cid
+                    );
                     seen_labels.insert(n.standing);
                     seen_warrants.insert(n.warrant);
                 }
@@ -1969,7 +2024,10 @@ mod tests {
 
         // Coverage assertions: every label, every warrant, and promoted reinstatement must occur.
         for l in [Label::In, Label::Out, Label::Contested, Label::Unknown] {
-            assert!(seen_labels.contains(&l), "400 graphs never reached label {l:?}");
+            assert!(
+                seen_labels.contains(&l),
+                "400 graphs never reached label {l:?}"
+            );
         }
         for w in [
             Warrant::VerifiedMechanical,
@@ -1979,7 +2037,10 @@ mod tests {
             Warrant::Stale,
             Warrant::Unverified,
         ] {
-            assert!(seen_warrants.contains(&w), "400 graphs never reached warrant {w:?}");
+            assert!(
+                seen_warrants.contains(&w),
+                "400 graphs never reached warrant {w:?}"
+            );
         }
         assert!(
             saw_promoted_reinstatement,

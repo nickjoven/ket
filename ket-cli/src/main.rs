@@ -2021,7 +2021,8 @@ fn cmd_eval(
                 return Err(format!("Malformed target CID: {target}").into());
             }
             let target_node = dag.get_node(&target_cid)?;
-            let resolved_output = target_output.unwrap_or_else(|| target_node.output_cid.as_str().to_string());
+            let resolved_output =
+                target_output.unwrap_or_else(|| target_node.output_cid.as_str().to_string());
 
             let parsed_edge = match target_edge {
                 Some(spec) => {
