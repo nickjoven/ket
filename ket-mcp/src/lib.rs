@@ -237,7 +237,7 @@ pub fn tool_descriptors() -> Vec<ToolDescriptor> {
         },
         ToolDescriptor {
             name: "ket_eval_record".into(),
-            description: "Record an epistemic content evaluation receipt (ket.evaluation/v1) in CAS wrapped in a non-attacking score DAG node. Separating evaluations from refutes edges lets unprivileged model reviews stay visible without polluting grounded labelling.".into(),
+            description: "Record an epistemic content evaluation receipt (ket.evaluation/v1) in CAS wrapped in a non-attacking score DAG node. Separating evaluations from refutes edges lets unprivileged model reviews stay visible without polluting grounded labelling. `verifier_class` is self-declared by the caller and is not authenticated.".into(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -990,6 +990,40 @@ pub fn handle_tool_call(
             eval.calibration_cid = opt_str("calibration_cid")?;
 
             let recorded = record_evaluation(&dag, &eval, &agent)?;
+            // An evaluation wrapper is a DAG node like any other: log the
+            // write and mirror it to SQL, as `ket_dag_link` does.
+            log_event(
+                cas,
+                "eval:record",
+                &format!(
+                    "node={} eval={} target={} class={} verdict={} agent={}",
+                    &recorded.node_cid[..12],
+                    &recorded.eval_cid[..12],
+                    &eval.target_node_cid[..12],
+                    eval.verifier_class,
+                    eval.verdict,
+                    agent
+                ),
+            );
+            if let Some(db) = db {
+                let node_cid = ket_cas::Cid::from(recorded.node_cid.as_str());
+                let node = dag.get_node(&node_cid)?;
+                let parent_refs: Vec<(&str, i32, &str)> = node
+                    .parent_links()
+                    .enumerate()
+                    .map(|(i, (cid, k))| (cid.as_str(), i as i32, k.as_str()))
+                    .collect();
+                let _ = db.sync_dag_node(
+                    node_cid.as_str(),
+                    &node.kind.to_string(),
+                    &node.agent,
+                    &node.timestamp,
+                    node.output_cid.as_str(),
+                    "",
+                    &parent_refs,
+                    node.schema_cid.as_ref().map(|c| c.as_str()),
+                );
+            }
             Ok(serde_json::to_value(recorded)?)
         }
         "ket_dag_audit" => {

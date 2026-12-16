@@ -122,6 +122,13 @@ jobs:
           cargo test -p ket-cli --test integration -- \
             verify_projection_after_repair_is_clean \
             rebuild_projection_heals_and_is_idempotent
+      - name: Evaluation writers keep the projection clean without a repair
+        # `ket eval record` and the MCP tool `ket_eval_record` write a DAG
+        # node; these fail if either stops projecting it.
+        run: |
+          cargo test -p ket-cli --test integration -- --exact \
+            eval_record_keeps_projection_clean \
+            mcp_eval_record_keeps_projection_clean
       - name: Recover interrupted DAG creates without another node
         run: |
           cargo build -p ket-cli
