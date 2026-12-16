@@ -182,14 +182,16 @@ Evaluated over node-level receipts (`target_edge == null`) targeting `N`:
 | `verified_human` | No trusted fresh `fail`, no mechanical pass, and ≥1 fresh `pass` with `verifier_class == "human"` (when `human` is in `trusted_warrant_classes`) |
 | `model_only` | No trusted fresh `fail`, no trusted mechanical/human pass, and ≥1 valid `model` receipt exists (fresh or uncalibrated) |
 | `stale` | No fresh/model receipts qualify above, and ≥1 `stale` receipt exists |
-| `unverified` | No valid receipts exist (or only `inconclusive` / ignored receipts) |
+| `unverified` | None of the rows above applies: there is no node-level receipt, or only receipts that confer nothing (`invalid`, `ignored`, a fresh `inconclusive`, an uncalibrated receipt of a class other than `model`, or a fresh `pass` / `fail` from `mechanical` or `human` when that class is not in `trusted_warrant_classes`) |
 
 ### Structural Defeat Promotion (Read-Time Bridge)
 
 Before computing grounded semantics (`in`/`out`/`contested`/`unknown`):
-- Every **fresh** `fail` receipt whose `verifier_class` is in
-  `promote_fail_to_attack` injects a **virtual attacker** (itself standing `in`)
-  against `target_node_cid`.
+- Every **fresh**, node-level (`target_edge == null`) `fail` receipt whose
+  `verifier_class` is in `promote_fail_to_attack` injects a **virtual
+  attacker** (itself standing `in`) against `target_node_cid`.
+- Edge-level receipts (`target_edge` set) are reported but never promote and
+  never count toward `warrant`: an edge-level `fail` changes neither axis.
 - `Labelling` then runs its standard least-fixed-point propagation: a promoted
   failure marks `target_node_cid` as `out` and cascades `out` to downstream
   nodes according to `label_policy.support` (`all` or `any`).
@@ -269,3 +271,16 @@ These describe what the code does today. None is settled by this contract.
   candidate. Whether the wrapper should map some outcomes to `inconclusive`,
   or refuse to record them, is an open decision.
 - **Evaluations of evaluation nodes** are stored but not applied (section 4).
+- **A receipt keeps its force when its evidence is later refuted.** The audit
+  checks that each evidence CID is present in CAS. It does not consult the
+  standing of an evidence node or of the wrapper node, so a target stays
+  `verified_mechanical` after the node cited as evidence is labelled `out`.
+- **The audit accepts non-canonical receipt bytes.** Section 1 describes what
+  ket writes. Any bytes that parse as a valid `ket.evaluation/v1` object
+  (other whitespace or key order included) qualify at audit time.
+- **`role=evaluation` in `meta` is what makes a node an evaluation node.** The
+  node's `kind` is not checked, so any node carrying that `meta` is labelled
+  but left out of the audit's node list.
+- **A receipt that does not parse is listed with placeholder fields**
+  (`verifier_class: model`, `verifier_id: unknown`, `verdict: inconclusive`).
+  Its `status` is `invalid`; do not group such entries by class.

@@ -20,6 +20,11 @@ ket adheres to semantic versioning.
   `python3` is 3.14). The Python-facing API is unchanged.
 
 ### Fixed
+- **A log entry is always one line.** `ket_cas::log::append` escapes line
+  breaks and other control characters (tab excepted) in the event and detail
+  (`\n`, `\r`, `\u{85}`, ...), so text a caller supplies, such as an agent
+  name or a file name, cannot start a second line that reads as a separate
+  entry. Entries without such characters are written byte for byte as before.
 - **Every `ket run` ends in a recorded state (#23).** SIGINT/SIGTERM and the
   new `--timeout <seconds>` kill the agent and leave the task `failed` with
   phase `interrupted` / `timeout` and the reason in its meta; before, an
