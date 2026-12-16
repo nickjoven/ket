@@ -8,6 +8,16 @@ real SIGKILL restart, ket's CAS-to-SQL crash window, and the C1 Dolt
 checkpoint. Jupyter is not required: --execute runs the cells in one
 namespace, as a kernel would, and stores their output in the notebook.
 
+Section 4 asserts ket's behaviour since the DAG create recovery change
+(docs/dag-recovery.md). On a build from before it, such as 6c43923, the two
+"closed" checks fail, because that build still has the defects.
+
+Sections 1 to 3 need the imported final closeout (lemma adapter source, QUOD
+fixture transfer, bus bundle), which is not in this repository: set
+QKL1_CLOSEOUT to its directory. The setup cell prints placeholders, not
+paths. A run that stops on an error stores a traceback, which does contain
+local paths: do not commit such a notebook.
+
 Usage: python3 -P scripts/durable_pilot/verify_notebook.py [--execute]
 (-P, not -I: the lemma adapter needs blake3 from user site-packages.)
 """
@@ -30,22 +40,28 @@ CELLS = [
 Each section below re-derives one claim from `docs/durable-pilot/report.md`
 from raw bytes and real processes, rather than from the harness's summary
 verdicts. Every check prints `PASS` or `FAIL`, and the last cell collects
-them. For a **finding**, `PASS` means *the defect reproduced*. L1 now checks the fix and retains the old source as a negative control.
+them. L1 checks the fix and retains the old source as a negative control.
+Section 4 checks ket as it is since the DAG create recovery change
+(`docs/dag-recovery.md`): for a check marked **closed**, `PASS` means the
+defect recorded at `6c43923` no longer reproduces; for the check marked
+**open**, `PASS` means the behaviour still reproduces.
 
 | Section | Claim |
 |---|---|
 | 1 | The adapter code and fixture under test are the bytes that were announced on the bus. |
 | 2 | **L1 regression:** final adapter preserves `blocked` across requested-policy changes; the delivered baseline reproduces the old defect. |
 | 3 | A real SIGKILL after a stored outcome resumes without recomputing it, and gives the uninterrupted run's outputs. |
-| 4 | **ket finding:** a crash between CAS and the SQL projection leaves an unlogged node, and a retry makes a second node. A failed projection exits 0. |
+| 4 | **ket crash window:** a crash between CAS and the SQL projection now leaves a logged node, and a failed projection now exits nonzero (both were findings at `6c43923`, closed since). A blind `dag create` retry still makes a second node. |
 | 5 | **C1:** after `rebuild-projection`, a plain `dolt commit` fails; `--allow-empty` gives a distinct checkpoint whose `AS OF` holds the node. |
 
 **Needs:** a built `ket` (`cargo build -p ket-cli`), `dolt` on `PATH`,
 Python with `blake3`, the lemma adapter source (the delivery's `lemma.patch`
-applied to any directory), and the QUOD `fixture-transfer.json`. Set
-`QKL1_KET`, `QKL1_LEMMA_SRC`, `QKL1_TRANSFER` and optionally `QKL1_BUNDLE`
-(the bus bundle) if the defaults below don't exist. Everything runs in a
-fresh temporary directory. Nothing touches a live store, service or run.
+applied to any directory), and the QUOD `fixture-transfer.json`. The last
+two are not in this repository: set `QKL1_CLOSEOUT` to the directory holding
+the imported final closeout, or set `QKL1_LEMMA_SRC`, `QKL1_TRANSFER` and
+`QKL1_BUNDLE` (the bus bundle) one by one. `QKL1_KET` overrides the ket
+binary. Everything runs in a fresh temporary directory. Nothing touches a
+live store, service or run. The setup cell prints placeholders, not paths.
 """),
     ("code", r"""import hashlib, importlib.util, inspect, io, json, os, re, shutil, signal, sqlite3
 import subprocess, sys, tarfile, tempfile, time
@@ -59,18 +75,26 @@ def find_repo():
     raise RuntimeError("run inside the ket worktree, or set QKL1_REPO")
 
 REPO = find_repo()
-# Defaults use the imported final closeout; override QKL1_CLOSEOUT as needed.
-SCRATCH = Path(os.environ.get("QKL1_CLOSEOUT", Path.home() / "handoff/in/qkl1-final-closeout"))
+# The imported final closeout is not in this repository and has no default
+# location: QKL1_CLOSEOUT names its directory. Unset, the inputs show MISSING.
+SCRATCH = Path(os.environ.get("QKL1_CLOSEOUT") or REPO / "QKL1_CLOSEOUT-is-not-set").resolve()
 KET = Path(os.environ.get("QKL1_KET", REPO / "target/debug/ket")).resolve()
 LEMMA_SRC = Path(os.environ.get("QKL1_LEMMA_SRC", SCRATCH / "lemma/src")).resolve()
 TRANSFER = Path(os.environ.get("QKL1_TRANSFER", SCRATCH / "archive/fixture-transfer.json")).resolve()
 BUNDLE = Path(os.environ.get("QKL1_BUNDLE", SCRATCH / "closeout.bundle.json")).resolve()
 DOLT = shutil.which("dolt")
 
+def shown(p):
+    # Placeholders, not machine paths: this output is stored in the notebook.
+    for root, label in ((SCRATCH, "$QKL1_CLOSEOUT"), (REPO, "<repo>")):
+        if p.is_relative_to(root):
+            return f"{label}/{p.relative_to(root).as_posix()}"
+    return f"<elsewhere>/{p.name}"
+
 for name, p in [("ket", KET), ("lemma src", LEMMA_SRC / "lemma/run_manifest.py"),
-                ("transfer", TRANSFER), ("bus bundle (optional)", BUNDLE)]:
-    print(f"{name:22} {'ok     ' if p.exists() else 'MISSING'} {p}")
-print(f"{'dolt':22} {'ok     ' if DOLT else 'MISSING'} {DOLT}")
+                ("transfer", TRANSFER), ("bus bundle", BUNDLE)]:
+    print(f"{name:22} {'ok     ' if p.exists() else 'MISSING'} {shown(p)}")
+print(f"{'dolt':22} {'ok     ' if DOLT else 'MISSING'} {'dolt on PATH' if DOLT else ''}")
 
 # The adapter runs `ket` by name, so the build under test goes first on PATH.
 os.environ["PATH"] = f"{KET.parent}{os.pathsep}{os.environ['PATH']}"
@@ -237,11 +261,20 @@ check("resume acknowledged the stored outcome",
 check("resumed outputs equal uninterrupted run",
       all(resumed[k] == clean[k] for k in ("metrics_cid", "calibration_cid")))
 """),
-    ("markdown", r"""## 4. ket finding: the CAS-to-SQL crash window
+    ("markdown", r"""## 4. ket: the CAS-to-SQL crash window
 
 A `dolt` shim, first on `PATH`, blocks the `dag_nodes` INSERT. The harness
 SIGKILLs ket's whole process group while it is blocked there: a real crash
 after the node reached CAS and before projection. ket is not modified.
+
+At `6c43923` this section recorded two findings: the crash left a node in CAS
+with no `dag:create` log line, and a failed projection exited 0. Both are
+closed since the DAG create recovery change (`docs/dag-recovery.md`): the log
+line is written before the projection, and a failed projection exits nonzero
+and names the node to recover. One behaviour is unchanged by design: `dag
+create` is a new timestamped event each time, so a blind retry makes a second
+node. The supported path is `dag recover <recorded-node-cid>`, which
+`scripts/test_dag_recovery.py` tests; this notebook does not.
 """),
     ("code", r"""import ket_projection_window as kpw
 
@@ -252,8 +285,7 @@ p = subprocess.Popen([str(KET), "--json", "dag", "create", "payload"], cwd=s.roo
 deadline = time.monotonic() + 60
 while not mark.exists() and p.poll() is None and time.monotonic() < deadline:
     time.sleep(0.02)
-os.killpg(p.pid, signal.SIGKILL)
-p.wait()
+kpw.kill_group(p)
 orphans = s.nodes_in_cas()
 print("node blobs in CAS:", orphans)
 logged_after_crash = s.logged_creates()
@@ -264,9 +296,11 @@ retry = json.loads(s.run("--json", "dag", "create", "payload").stdout)["node_cid
 print("retry created:", retry)
 print()
 check("shim was reached before the kill", mark.exists())
-check("finding: node in CAS with no log line", len(orphans) == 1 and not logged_after_crash)
+check("closed: the interrupted create is logged with its node CID",
+      len(orphans) == 1 and len(logged_after_crash) == 1
+      and logged_after_crash[0].split("|")[-1].strip() == orphans[0])
 check("verify-projection detects the gap", not v["clean"])
-check("finding: retry makes a second node", retry not in orphans and len(s.nodes_in_cas()) == 2)
+check("open: a blind retry makes a second node", retry not in orphans and len(s.nodes_in_cas()) == 2)
 rebuild = s.run("rebuild-projection")
 check("rebuild-projection heals the projection", rebuild.returncode == 0 and s.verify()["clean"])
 s.close()
@@ -274,7 +308,7 @@ s.close()
 s = kpw.Store(str(KET), DOLT, str(WORK))
 failing = s.run("--json", "dag", "create", "payload", mode="fail")
 print("\nwith the INSERT failing: exit", failing.returncode, "| stderr:", failing.stderr.strip()[-200:])
-check("finding: a failed projection exits 0", failing.returncode == 0)
+check("closed: a failed projection exits nonzero", failing.returncode != 0)
 check("verify-projection catches it", not s.verify()["clean"])
 s.close()
 """),
