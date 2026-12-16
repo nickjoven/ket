@@ -132,6 +132,21 @@ Examples:
         action: DagAction,
     },
 
+    /// Record content evaluations and emit warrant policies (ket.evaluation/v1)
+    #[command(long_about = "\
+Record epistemic content evaluation receipts separately from structural graph edges.
+
+Evaluations are content-addressed CAS blobs wrapped in non-attacking score nodes.
+Read-time warrant policies decide whether failures promote into structural defeats.
+
+Examples:
+  ket eval record --target <node_cid> --class mechanical --verifier cargo-test --verdict pass
+  ket eval policy --preset mechanical")]
+    Eval {
+        #[command(subcommand)]
+        action: EvalAction,
+    },
+
     /// Execute raw SQL against the Dolt database
     #[command(long_about = "\
 Execute a SQL query against the Dolt database (CSV output).
@@ -762,12 +777,91 @@ command preserves node identity. A plain `dag create` is always a new event."
         #[command(flatten)]
         policy: LabelPolicyArgs,
     },
+    /// Two-axis audit: structural standing x epistemic warrant (ket.audit/v1)
+    Audit {
+        /// Node CIDs; the view is these nodes and all their ancestors
+        cids: Vec<String>,
+        /// Audit every non-evaluation node in the store instead
+        #[arg(long, conflicts_with = "cids")]
+        all: bool,
+        /// Warrant policy: 'mechanical', 'model-consensus', a JSON file path, or a CAS CID
+        #[arg(long, default_value = "mechanical")]
+        policy: String,
+        /// Optional second policy for offline policy-replay diff (ket.audit-diff/v1)
+        #[arg(long = "compare-policy")]
+        compare_policy: Option<String>,
+        /// Optional support rule override ('all' or 'any')
+        #[arg(long, value_parser = ["all", "any"])]
+        support: Option<String>,
+        /// Optional required context_cid override for freshness checking
+        #[arg(long = "required-context")]
+        required_context: Option<String>,
+    },
     /// Check if a file has changed since a CID was recorded
     Drift {
         /// File path to check
         path: String,
         /// CID that was recorded when the file was last known-good
         cid: String,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Subcommand)]
+enum EvalAction {
+    /// Record a ket.evaluation/v1 receipt in CAS + DAG
+    Record {
+        /// Target DAG node CID being evaluated
+        #[arg(long)]
+        target: String,
+        /// Optional asserted target output_cid (defaults to the target node's output_cid)
+        #[arg(long = "target-output")]
+        target_output: Option<String>,
+        /// Optional target parent edge in '<parent_cid>:<edge_kind>' form
+        #[arg(long = "target-edge")]
+        target_edge: Option<String>,
+        /// Verifier privilege class: mechanical, human, or model (self-declared, not authenticated)
+        #[arg(long = "class", value_parser = ["mechanical", "human", "model"])]
+        verifier_class: String,
+        /// Stable verifier identifier (e.g. 'cargo-test:ket-dag', 'claude-judge:v1')
+        #[arg(long)]
+        verifier: String,
+        /// Optional CID pinning verifier code, rubric, or toolchain manifest
+        #[arg(long = "verifier-version")]
+        verifier_version: Option<String>,
+        /// Optional CID pinning execution context/environment manifest
+        #[arg(long)]
+        context: Option<String>,
+        /// Evaluation verdict: pass, fail, or inconclusive
+        #[arg(long, value_parser = ["pass", "fail", "inconclusive"])]
+        verdict: String,
+        /// Evidence blob or DAG node CID(s) in CAS (repeatable)
+        #[arg(long)]
+        evidence: Vec<String>,
+        /// Optional known-answer calibration blob CID in CAS
+        #[arg(long)]
+        calibration: Option<String>,
+        /// Concise human-readable summary
+        #[arg(long, default_value = "")]
+        summary: String,
+        /// Agent recording the evaluation node
+        #[arg(long, default_value = "human")]
+        agent: String,
+    },
+    /// Emit canonical ket.warrant-policy/v1 JSON (optionally store in CAS with --put)
+    Policy {
+        /// Base preset: mechanical or model-consensus
+        #[arg(long, default_value = "mechanical", value_parser = ["mechanical", "model-consensus"])]
+        preset: String,
+        /// Support rule override: all or any
+        #[arg(long, value_parser = ["all", "any"])]
+        support: Option<String>,
+        /// Required context_cid for freshness checking
+        #[arg(long = "required-context")]
+        required_context: Option<String>,
+        /// Store the canonical policy bytes in CAS and include its CID
+        #[arg(long)]
+        put: bool,
     },
 }
 
@@ -964,6 +1058,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Get { cid } => cmd_get(&base, &cid, cli.json),
         Commands::Verify { cid } => cmd_verify(&base, &cid, cli.json),
         Commands::Dag { action } => cmd_dag(&base, action, cli.json),
+        Commands::Eval { action } => cmd_eval(&base, action, cli.json),
         Commands::Sql { query } => cmd_sql(&base, &query, cli.json),
         Commands::Task { action } => cmd_task(&base, action, cli.json),
         Commands::Agent { action } => cmd_agent(&base, action, cli.json),
@@ -1703,6 +1798,49 @@ fn cmd_dag(
             )?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        DagAction::Audit {
+            cids,
+            all,
+            policy,
+            compare_policy,
+            support,
+            required_context,
+        } => {
+            let mut pol = load_warrant_policy(&cas, &policy)?;
+            apply_warrant_overrides(&mut pol, support.as_deref(), required_context.as_deref())?;
+            let report = if all {
+                ket_dag::eval::audit_store(&dag, &pol)?
+            } else {
+                if cids.is_empty() {
+                    return Err("give at least one node CID, or --all".into());
+                }
+                ket_dag::eval::audit(&dag, &well_formed_cids(&cids)?, &pol)?
+            };
+
+            if let Some(cmp_spec) = compare_policy {
+                let mut pol_b = load_warrant_policy(&cas, &cmp_spec)?;
+                apply_warrant_overrides(
+                    &mut pol_b,
+                    support.as_deref(),
+                    required_context.as_deref(),
+                )?;
+                let report_b = if all {
+                    ket_dag::eval::audit_store(&dag, &pol_b)?
+                } else {
+                    ket_dag::eval::audit(&dag, &well_formed_cids(&cids)?, &pol_b)?
+                };
+                let diff = ket_dag::eval::diff_audits(&report, &report_b);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&diff)?);
+                } else {
+                    print_audit_diff(&diff);
+                }
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_audit_report(&report);
+            }
+        }
         DagAction::Drift { path, cid } => {
             let drifted = dag.check_drift(
                 std::path::Path::new(&path),
@@ -1726,6 +1864,279 @@ fn cmd_dag(
         }
     }
 
+    Ok(())
+}
+
+fn load_warrant_policy(
+    cas: &ket_cas::Store,
+    spec: &str,
+) -> Result<ket_dag::eval::WarrantPolicy, Box<dyn std::error::Error>> {
+    match spec {
+        "mechanical" => Ok(ket_dag::eval::WarrantPolicy::default_mechanical()),
+        "model-consensus" => Ok(ket_dag::eval::WarrantPolicy::model_consensus()),
+        other => {
+            let path = std::path::Path::new(other);
+            if path.exists() {
+                let bytes = std::fs::read(path)?;
+                return Ok(ket_dag::eval::WarrantPolicy::from_bytes(&bytes)?);
+            }
+            let cid = ket_cas::Cid::from(other);
+            if cid.is_well_formed() && cas.exists(&cid) {
+                let bytes = cas.get(&cid)?;
+                return Ok(ket_dag::eval::WarrantPolicy::from_bytes(&bytes)?);
+            }
+            Err(format!(
+                "unknown warrant policy {other:?}: expected 'mechanical', 'model-consensus', a JSON file path, or a CAS CID"
+            )
+            .into())
+        }
+    }
+}
+
+fn apply_warrant_overrides(
+    policy: &mut ket_dag::eval::WarrantPolicy,
+    support: Option<&str>,
+    required_context: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(s) = support {
+        policy.label_policy.support = ket_dag::label::SupportRule::parse(s)
+            .ok_or_else(|| format!("unknown support rule: {s}"))?;
+    }
+    if let Some(ctx) = required_context {
+        let cid = ket_cas::Cid::from(ctx);
+        if !cid.is_well_formed() {
+            return Err(
+                format!("required-context must be 64 lowercase hex characters: {ctx}").into(),
+            );
+        }
+        policy.required_context_cid = Some(ctx.to_string());
+    }
+    Ok(())
+}
+
+fn print_audit_report(report: &ket_dag::eval::AuditReport) {
+    println!(
+        "Audit ({}) policy={} complete={}",
+        report.scope,
+        &report.policy.cid[..12],
+        report.complete
+    );
+    println!(
+        "Summary: standing_verified={} standing_model_only={} standing_unverified={} invalidated={} contested={} unknown={}",
+        report.counts.standing_verified,
+        report.counts.standing_model_only,
+        report.counts.standing_unverified,
+        report.counts.invalidated,
+        report.counts.contested,
+        report.counts.unknown
+    );
+    println!(
+        "{:<14} {:<10} {:<20} {:<12} {:<10} PROMOTED",
+        "NODE", "STANDING", "WARRANT", "AGENT", "EVALS"
+    );
+    for n in &report.nodes {
+        let standing = serde_json::to_string(&n.standing)
+            .unwrap_or_default()
+            .trim_matches('"')
+            .to_string();
+        let promoted = if n.promoted_failures.is_empty() {
+            "-".to_string()
+        } else {
+            n.promoted_failures
+                .iter()
+                .map(|c| c[..12.min(c.len())].to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        println!(
+            "{:<14} {:<10} {:<20} {:<12} {:<10} {}",
+            &n.cid[..12.min(n.cid.len())],
+            standing,
+            n.warrant.as_str(),
+            n.agent,
+            n.evaluations.len(),
+            promoted
+        );
+    }
+}
+
+fn print_audit_diff(diff: &ket_dag::eval::AuditDiff) {
+    println!(
+        "Policy replay diff: {} -> {} ({} of {} nodes changed)",
+        &diff.policy_a.cid[..12],
+        &diff.policy_b.cid[..12],
+        diff.changed_count,
+        diff.total_compared
+    );
+    for c in &diff.changes {
+        let fmt_s = |s: Option<ket_dag::label::Label>| {
+            s.map(|v| {
+                serde_json::to_string(&v)
+                    .unwrap_or_default()
+                    .trim_matches('"')
+                    .to_string()
+            })
+            .unwrap_or_else(|| "-".to_string())
+        };
+        let fmt_w = |w: Option<ket_dag::eval::Warrant>| {
+            w.map(|v| v.as_str().to_string())
+                .unwrap_or_else(|| "-".to_string())
+        };
+        println!(
+            "  {}  standing: {} -> {}  |  warrant: {} -> {}",
+            &c.cid[..12.min(c.cid.len())],
+            fmt_s(c.before_standing),
+            fmt_s(c.after_standing),
+            fmt_w(c.before_warrant),
+            fmt_w(c.after_warrant)
+        );
+    }
+}
+
+fn cmd_eval(
+    base: &PathBuf,
+    action: EvalAction,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        EvalAction::Record {
+            target,
+            target_output,
+            target_edge,
+            verifier_class,
+            verifier,
+            verifier_version,
+            context,
+            verdict,
+            evidence,
+            calibration,
+            summary,
+            agent,
+        } => {
+            let cas = open_cas(base)?;
+            let dag = ket_dag::Dag::new(&cas);
+
+            let target_cid = ket_cas::Cid::from(target.as_str());
+            if !target_cid.is_well_formed() {
+                return Err(format!("Malformed target CID: {target}").into());
+            }
+            let target_node = dag.get_node(&target_cid)?;
+            let resolved_output =
+                target_output.unwrap_or_else(|| target_node.output_cid.as_str().to_string());
+
+            let parsed_edge = match target_edge {
+                Some(spec) => {
+                    let (parent_raw, kind_raw) = spec.split_once(':').ok_or_else(|| {
+                        format!("--target-edge must be '<parent_cid>:<edge_kind>', got {spec:?}")
+                    })?;
+                    Some(ket_dag::eval::TargetEdge {
+                        parent_cid: parent_raw.to_string(),
+                        kind: parse_edge_kind(kind_raw)?,
+                    })
+                }
+                None => None,
+            };
+
+            let class = ket_dag::eval::VerifierClass::parse(&verifier_class)
+                .ok_or_else(|| format!("Unknown verifier class: {verifier_class}"))?;
+            let verdict_val = ket_dag::eval::Verdict::parse(&verdict)
+                .ok_or_else(|| format!("Unknown verdict: {verdict}"))?;
+
+            let mut eval = ket_dag::eval::Evaluation::new(
+                target,
+                resolved_output,
+                class,
+                verifier,
+                verdict_val,
+                evidence,
+                summary,
+            );
+            eval.target_edge = parsed_edge;
+            eval.verifier_version_cid = verifier_version;
+            eval.context_cid = context;
+            eval.calibration_cid = calibration;
+
+            let recorded = ket_dag::eval::record_evaluation(&dag, &eval, &agent)?;
+
+            // Project to SQL from the sealed node, like every other DAG
+            // writer: an evaluation wrapper is a DAG node, and one the
+            // projection does not know leaves `verify-projection` divergent.
+            if let Ok(db) = open_db(base) {
+                let node_cid = ket_cas::Cid::from(recorded.node_cid.as_str());
+                let node = dag.get_node(&node_cid)?;
+                let edges = projected_edges(&node);
+                warn_if_projection_failed(db.sync_dag_node(
+                    node_cid.as_str(),
+                    &node.kind.to_string(),
+                    &node.agent,
+                    &node.timestamp,
+                    node.output_cid.as_str(),
+                    "",
+                    &edge_refs(&edges),
+                    node.schema_cid.as_ref().map(|c| c.as_str()),
+                ));
+            }
+
+            log_event(
+                &base.join("log"),
+                "eval:record",
+                &format!(
+                    "node={} eval={} target={} class={} verdict={} agent={}",
+                    &recorded.node_cid[..12],
+                    &recorded.eval_cid[..12],
+                    &eval.target_node_cid[..12],
+                    eval.verifier_class,
+                    eval.verdict,
+                    agent
+                ),
+            );
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&recorded)?);
+            } else {
+                println!(
+                    "Recorded evaluation node {} (receipt {})",
+                    recorded.node_cid, recorded.eval_cid
+                );
+            }
+        }
+        EvalAction::Policy {
+            preset,
+            support,
+            required_context,
+            put,
+        } => {
+            let mut pol = match preset.as_str() {
+                "mechanical" => ket_dag::eval::WarrantPolicy::default_mechanical(),
+                "model-consensus" => ket_dag::eval::WarrantPolicy::model_consensus(),
+                other => return Err(format!("Unknown preset: {other}").into()),
+            };
+            apply_warrant_overrides(&mut pol, support.as_deref(), required_context.as_deref())?;
+            let bytes = pol.to_bytes()?;
+            let cid = if put {
+                let cas = open_cas(base)?;
+                cas.put(&bytes)?
+            } else {
+                pol.cid()?
+            };
+            if json || !put {
+                if put {
+                    let val: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "cid": cid.as_str(),
+                            "policy": val,
+                        }))?
+                    );
+                } else {
+                    println!("{}", String::from_utf8(bytes)?);
+                }
+            } else {
+                println!("{}", cid.as_str());
+            }
+        }
+    }
     Ok(())
 }
 

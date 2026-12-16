@@ -5,6 +5,7 @@
 //! of truth for *events*; a writer that bypasses it leaves silent history.
 //! `log_path_for(store)` derives the conventional location from a CAS root.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -32,7 +33,42 @@ pub fn log_path_for(store: &super::Store) -> PathBuf {
     }
 }
 
+/// A character that a line-anchored reader may treat as a line boundary:
+/// every control character except tab (LF, CR, VT, FF, the C0 separators,
+/// NEL and the rest of C1), plus the Unicode line and paragraph separators.
+fn breaks_line(c: char) -> bool {
+    (c.is_control() && c != '\t') || c == '\u{2028}' || c == '\u{2029}'
+}
+
+/// Make a field safe to write on one log line: every character that could
+/// end the line is replaced by its visible escape (`\n`, `\r`, `\u{85}`, ...).
+///
+/// An entry is one line, and `event` and `detail` often carry text a caller
+/// supplied (an agent name, a path, a snapshot name). Written raw, a newline
+/// in such a field starts a second line that reads as a separate, well-formed
+/// entry for an event that never happened. Text without such characters is
+/// returned unchanged, so entries that were already one line keep their exact
+/// bytes. The escape is for line integrity, not round-tripping: backslashes
+/// are left alone.
+fn one_line(field: &str) -> Cow<'_, str> {
+    if !field.chars().any(breaks_line) {
+        return Cow::Borrowed(field);
+    }
+    let mut out = String::with_capacity(field.len() + 8);
+    for c in field.chars() {
+        if breaks_line(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// Append a log entry.
+///
+/// `event` and `detail` are written through [`one_line`], so one call always
+/// adds exactly one line whatever the fields contain.
 ///
 /// Guards the trailing newline (#18): if the log's last byte is not
 /// `\n` — an interrupted prior write, or any writer that forgot —
@@ -64,6 +100,7 @@ pub fn append(log_path: &Path, event: &str, detail: &str) -> Result<(), std::io:
     // emitting it in a single write keeps each entry whole: O_APPEND makes a
     // lone write of a short line atomic. (32 concurrent appenders produced 20
     // malformed lines out of 42 before this; a live-log audit found the same.)
+    let (event, detail) = (one_line(event), one_line(detail));
     let line = format!("{guard}{timestamp} | {event} | {detail}\n");
     file.write_all(line.as_bytes())?;
     file.sync_data()?;
@@ -129,6 +166,65 @@ mod tests {
         let log2 = dir.join("log2");
         append(&log2, "init", "x").unwrap();
         assert!(!fs::read_to_string(&log2).unwrap().starts_with('\n'));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One `append` is one line, whatever a caller-supplied field holds. A
+    /// newline in an agent name used to start a second line that parsed as a
+    /// separate entry for an event that never happened.
+    #[test]
+    fn a_field_with_line_breaks_stays_on_one_line() {
+        let dir = std::env::temp_dir().join(format!("ket-log-one-line-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+
+        let forged = "1999-01-01T00:00:00Z | dag:create | forged-entry";
+        // Everything a reader might split a line on, including the ones only
+        // some readers honour (Python's `splitlines`: VT, FF, FS, GS, RS, NEL,
+        // LS, PS).
+        let breaks = [
+            "\n", "\r", "\r\n", "\u{0b}", "\u{0c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}",
+            "\u{2028}", "\u{2029}", "\0",
+        ];
+        for (i, brk) in breaks.iter().enumerate() {
+            append(
+                &log,
+                "eval:record",
+                &format!("node=abc agent=x{brk}{forged}"),
+            )
+            .unwrap();
+            append(&log, &format!("ev{brk}{forged}"), "detail").unwrap();
+
+            let text = fs::read_to_string(&log).unwrap();
+            assert_eq!(text.matches('\n').count(), 2 * (i + 1), "{brk:?}");
+            assert!(
+                !text.chars().any(|c| breaks_line(c) && c != '\n'),
+                "{brk:?}"
+            );
+            // No line starts with the forged timestamp, and no reader sees an
+            // entry for the forged event.
+            assert!(text.lines().all(|l| !l.starts_with("1999-")), "{brk:?}");
+            let entries = read(&log, usize::MAX).unwrap();
+            assert_eq!(entries.len(), 2 * (i + 1), "{brk:?}");
+            assert!(entries.iter().all(|e| e.event != "dag:create"), "{brk:?}");
+        }
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains(&format!("agent=x\\n{forged}")), "{text}");
+        assert!(
+            text.contains(&format!("agent=x\\u{{2028}}{forged}")),
+            "{text}"
+        );
+
+        // Text that was already one line is written byte for byte: tabs,
+        // backslashes, separators and non-ASCII included.
+        let log2 = dir.join("log2");
+        let plain = "C:\\dir\\näme\t-> abcd | (agent claude, stored) 日本";
+        append(&log2, "put", plain).unwrap();
+        let text = fs::read_to_string(&log2).unwrap();
+        assert!(text.ends_with(&format!(" | put | {plain}\n")), "{text:?}");
+        assert_eq!(read(&log2, 10).unwrap()[0].detail, plain);
 
         fs::remove_dir_all(&dir).unwrap();
     }

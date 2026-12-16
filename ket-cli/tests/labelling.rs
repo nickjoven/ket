@@ -1,4 +1,4 @@
-//! `ket dag label` and `ket dag consistent` against a CAS fixture, without Dolt.
+//! `ket dag label`, `ket dag consistent` and `ket dag audit` against a CAS fixture, without Dolt.
 use ket_cas::{Cid, Store};
 use ket_dag::{Dag, DagNode, EdgeKind, NodeKind};
 use serde_json::{json as obj, Value};
@@ -385,4 +385,225 @@ fn label_tools_reject_bad_arguments() {
             "{tool} {params}"
         );
     }
+}
+
+// --- `ket dag audit` (ket.audit/v1) against the same kind of fixture ---
+
+fn node_by(cas: &Store, label: &str, agent: &str, parents: Vec<(Cid, EdgeKind)>) -> Cid {
+    let content = cas.put(label.as_bytes()).unwrap();
+    Dag::new(cas)
+        .put_node(&DagNode::new_typed(
+            NodeKind::Reasoning,
+            parents,
+            content,
+            agent,
+        ))
+        .unwrap()
+}
+
+fn audit_node<'a>(report: &'a Value, cid: &Cid) -> &'a Value {
+    report["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["cid"] == cid.as_str())
+        .unwrap_or_else(|| panic!("{} not in the audit", cid.as_str()))
+}
+
+/// A receipt is bound to the node it names. A second wrapper node that reuses
+/// the receipt and names another derivation of the same output in its `meta`
+/// (reachable with a plain `ket put`) moves neither a pass nor a fail.
+#[test]
+fn audit_does_not_let_a_wrapper_repoint_a_receipt() {
+    for verdict in ["pass", "fail"] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".ket");
+        let cas = Store::init(&home.join("cas")).unwrap();
+        let dag = Dag::new(&cas);
+        let a1 = node_by(&cas, "same output", "claude", vec![]);
+        let b1 = node_by(&cas, "same output", "codex", vec![]);
+        assert_ne!(a1, b1);
+
+        let recorded = json(ket(
+            &home,
+            &[
+                "--json",
+                "eval",
+                "record",
+                "--target",
+                a1.as_str(),
+                "--class",
+                "mechanical",
+                "--verifier",
+                "cargo-test",
+                "--verdict",
+                verdict,
+            ],
+        ));
+        let wrapper = Cid::from(recorded["node_cid"].as_str().unwrap());
+
+        let mut forged = dag.get_node(&wrapper).unwrap();
+        forged.agent = "mallory".into();
+        for (key, value) in forged.meta.iter_mut() {
+            if key == "target_node_cid" {
+                *value = b1.as_str().to_string();
+            }
+        }
+        let forged_path = dir.path().join("forged.json");
+        std::fs::write(&forged_path, forged.to_bytes().unwrap()).unwrap();
+        let put = json(ket(
+            &home,
+            &["--json", "put", forged_path.to_str().unwrap()],
+        ));
+        let forged_cid = put["cid"].as_str().unwrap();
+
+        let cli = json(ket(&home, &["--json", "dag", "audit", "--all"]));
+        let tool =
+            ket_mcp::handle_tool_call("ket_dag_audit", &obj!({"all": true}), &cas, None).unwrap();
+        assert_eq!(cli, tool, "{verdict}: CLI and MCP audits differ");
+
+        let b = audit_node(&cli, &b1);
+        assert_eq!(b["warrant"], "unverified", "{verdict}");
+        assert_eq!(b["standing"], "in", "{verdict}");
+        assert_eq!(b["promoted_failures"], obj!([]), "{verdict}");
+        let flagged = b["evaluations"].as_array().unwrap();
+        assert_eq!(flagged.len(), 1, "{verdict}");
+        assert_eq!(flagged[0]["node_cid"], forged_cid);
+        assert_eq!(flagged[0]["status"], "invalid");
+        assert_eq!(flagged[0]["promoted"], false);
+
+        let a = audit_node(&cli, &a1);
+        let (warrant, standing) = match verdict {
+            "pass" => ("verified_mechanical", "in"),
+            _ => ("failed", "out"),
+        };
+        assert_eq!(a["warrant"], warrant);
+        assert_eq!(a["standing"], standing);
+        let fresh: Vec<&Value> = a["evaluations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["status"] == "fresh")
+            .collect();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0]["node_cid"], wrapper.as_str());
+
+        // Asking about B1 alone gives the same answer.
+        let closure = json(ket(&home, &["--json", "dag", "audit", b1.as_str()]));
+        assert_eq!(audit_node(&closure, &b1)["warrant"], "unverified");
+        assert_eq!(audit_node(&closure, &b1)["standing"], "in");
+    }
+}
+
+/// With nothing promoted, the audit's `standing` is the labeller's label for
+/// every node the audit lists, including nodes that rest on an evaluation
+/// node and nodes refuted by one.
+#[test]
+fn audit_standing_agrees_with_label_when_evaluation_nodes_carry_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(".ket");
+    let cas = Store::init(&home.join("cas")).unwrap();
+    let dag = Dag::new(&cas);
+
+    let target = node_by(&cas, "target", "claude", vec![]);
+    let recorded = json(ket(
+        &home,
+        &[
+            "--json",
+            "eval",
+            "record",
+            "--target",
+            target.as_str(),
+            "--class",
+            "model",
+            "--verifier",
+            "judge",
+            "--verdict",
+            "pass",
+        ],
+    ));
+    let wrapper = Cid::from(recorded["node_cid"].as_str().unwrap());
+    let derived = node_by(
+        &cas,
+        "built on the evaluation",
+        "claude",
+        vec![(wrapper.clone(), EdgeKind::Derives)],
+    );
+
+    // A node that calls itself an evaluation and carries a real `refutes` edge.
+    let victim = node_by(&cas, "victim", "claude", vec![]);
+    let mut crafted = DagNode::new_typed(
+        NodeKind::Score,
+        vec![(victim.clone(), EdgeKind::Refutes)],
+        cas.put(b"not a receipt").unwrap(),
+        "mallory",
+    );
+    crafted.meta = vec![("role".to_string(), "evaluation".to_string())];
+    let crafted = dag.put_node(&crafted).unwrap();
+    let cites = node_by(
+        &cas,
+        "cites the refuter",
+        "claude",
+        vec![(crafted.clone(), EdgeKind::Grounds)],
+    );
+
+    // The mechanical preset with promotion switched off.
+    let mut policy = json(ket(&home, &["eval", "policy", "--preset", "mechanical"]));
+    policy["promote_fail_to_attack"] = obj!([]);
+    let policy_cid = cas.put(&serde_json::to_vec(&policy).unwrap()).unwrap();
+
+    let views: Vec<(Vec<&str>, Value)> = vec![
+        (vec!["--all"], obj!({"all": true})),
+        (vec![derived.as_str()], obj!({"cids": [derived.as_str()]})),
+        (
+            vec![cites.as_str(), victim.as_str()],
+            obj!({"cids": [cites.as_str(), victim.as_str()]}),
+        ),
+    ];
+    for (view, params) in views {
+        let mut label_args = vec!["dag", "label"];
+        label_args.extend(&view);
+        let labels = json(ket(&home, &label_args));
+
+        let mut audit_args = vec!["--json", "dag", "audit", "--policy", policy_cid.as_str()];
+        audit_args.extend(&view);
+        let audit = json(ket(&home, &audit_args));
+
+        let mut params = params;
+        params["policy"] = obj!(policy_cid.as_str());
+        let tool = ket_mcp::handle_tool_call("ket_dag_audit", &params, &cas, None).unwrap();
+        assert_eq!(audit, tool, "{view:?}: CLI and MCP audits differ");
+
+        assert_eq!(audit["policy"]["promote_fail_to_attack"], obj!([]));
+        let listed = audit["nodes"].as_array().unwrap();
+        assert!(!listed.is_empty());
+        for n in listed {
+            let cid = Cid::from(n["cid"].as_str().unwrap());
+            assert_eq!(
+                Some(n["standing"].as_str().unwrap()),
+                label_of(&labels, &cid),
+                "{view:?}: audit and label disagree on {}",
+                cid.as_str()
+            );
+        }
+        assert_eq!(audit["complete"], labels["complete"]);
+        assert_eq!(audit["missing"], labels["missing"]);
+    }
+
+    let all = json(ket(
+        &home,
+        &[
+            "--json",
+            "dag",
+            "audit",
+            "--all",
+            "--policy",
+            policy_cid.as_str(),
+        ],
+    ));
+    assert_eq!(audit_node(&all, &derived)["standing"], "in");
+    assert_eq!(audit_node(&all, &victim)["standing"], "out");
+    assert_eq!(audit_node(&all, &cites)["standing"], "in");
+    // Evaluation nodes are labelled, not listed.
+    assert_eq!(all["nodes"].as_array().unwrap().len(), 4);
 }
