@@ -1063,6 +1063,178 @@ fn rebuild_projection_heals_and_is_idempotent() {
     assert_eq!(r2["edges_purged"].as_u64().unwrap(), written1);
 }
 
+/// Assert the projection agrees with the substrate, with no `repair` first:
+/// the writers under test must have kept it in step themselves.
+fn assert_projection_clean(ket_dir: &Path, after: &str) {
+    let (ok, stdout, stderr) = ket(ket_dir, &["--json", "verify-projection"]);
+    assert!(
+        ok,
+        "verify-projection must exit 0 after {after}; stdout={stdout} stderr={stderr}"
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(report["clean"], serde_json::json!(true), "after {after}");
+    for key in [
+        "missing",
+        "extra",
+        "mismatched",
+        "missing_nodes",
+        "extra_nodes",
+        "mismatched_nodes",
+    ] {
+        assert_eq!(report[key], serde_json::json!(0), "{key} after {after}");
+    }
+}
+
+/// `ket eval record` writes a DAG node (the evaluation wrapper), so it must
+/// project it like every other DAG writer. Without that, one recorded
+/// evaluation turns a clean projection divergent (`missing node ... score`).
+#[test]
+fn eval_record_keeps_projection_clean() {
+    let (ket_dir, _dir) = fresh_ket("eval-record-projection");
+    let target = create_node(
+        &ket_dir,
+        "claim under evaluation",
+        &["--kind", "reasoning", "--agent", "claude"],
+    );
+    // Evidence that is itself a DAG node becomes a `grounds` parent of the
+    // wrapper, so the edge projection is exercised as well as the node row.
+    let evidence = create_node(
+        &ket_dir,
+        "test run log",
+        &["--kind", "memory", "--agent", "ci"],
+    );
+
+    if !has_dolt() {
+        return;
+    }
+    assert_projection_clean(&ket_dir, "dag create");
+
+    let recorded = ket_json(
+        &ket_dir,
+        &[
+            "eval",
+            "record",
+            "--target",
+            &target,
+            "--class",
+            "mechanical",
+            "--verifier",
+            "cargo-test",
+            "--verdict",
+            "pass",
+            "--evidence",
+            &evidence,
+            "--agent",
+            "ci",
+        ],
+    );
+    let wrapper = recorded["node_cid"].as_str().unwrap();
+    assert_projection_clean(&ket_dir, "eval record");
+
+    // The wrapper's row and its evidence edge are really there.
+    let rows = ket_json(
+        &ket_dir,
+        &[
+            "sql",
+            &format!("SELECT kind, agent FROM dag_nodes WHERE cid = '{wrapper}'"),
+        ],
+    );
+    let rows = rows.to_string();
+    assert!(rows.contains("score") && rows.contains("ci"), "{rows}");
+    let edges = ket_json(
+        &ket_dir,
+        &[
+            "sql",
+            &format!("SELECT parent_cid, edge_kind FROM dag_edges WHERE child_cid = '{wrapper}'"),
+        ],
+    )
+    .to_string();
+    assert!(
+        edges.contains(&evidence) && edges.contains("grounds"),
+        "{edges}"
+    );
+
+    // A second receipt for the same target, without evidence.
+    ket_json(
+        &ket_dir,
+        &[
+            "eval",
+            "record",
+            "--target",
+            &target,
+            "--class",
+            "model",
+            "--verifier",
+            "judge",
+            "--verdict",
+            "fail",
+        ],
+    );
+    assert_projection_clean(&ket_dir, "a second eval record");
+}
+
+/// The same contract through the MCP tool `ket_eval_record`.
+#[test]
+fn mcp_eval_record_keeps_projection_clean() {
+    let (ket_dir, _dir) = fresh_ket("mcp-eval-record-projection");
+    let target = create_node(
+        &ket_dir,
+        "claim under evaluation",
+        &["--kind", "reasoning", "--agent", "claude"],
+    );
+    let evidence = create_node(
+        &ket_dir,
+        "test run log",
+        &["--kind", "memory", "--agent", "ci"],
+    );
+
+    if !has_dolt() {
+        return;
+    }
+    assert_projection_clean(&ket_dir, "dag create");
+
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "ket_eval_record",
+            "arguments": {
+                "target": target,
+                "verifier_class": "mechanical",
+                "verifier": "cargo-test",
+                "verdict": "fail",
+                "evidence": [evidence],
+            },
+        },
+    });
+    let mut child = Command::new(ket_bin())
+        .args(["--home", ket_dir.to_str().unwrap(), "mcp"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let response: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("an MCP response line")).unwrap();
+    assert!(response["error"].is_null(), "{response}");
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(text)
+        .unwrap_or_else(|e| panic!("ket_eval_record did not return a receipt: {e}; {text}"));
+    assert_eq!(recorded["node_cid"].as_str().unwrap().len(), 64);
+
+    assert_projection_clean(&ket_dir, "ket_eval_record");
+
+    // The write is in the append-only log, like the CLI's.
+    let (_, log, _) = ket(&ket_dir, &["log"]);
+    assert!(log.contains("eval:record"), "{log}");
+}
+
 // --- helpers ---
 
 fn has_dolt() -> bool {

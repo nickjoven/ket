@@ -820,7 +820,7 @@ enum EvalAction {
         /// Optional target parent edge in '<parent_cid>:<edge_kind>' form
         #[arg(long = "target-edge")]
         target_edge: Option<String>,
-        /// Verifier privilege class: mechanical, human, or model
+        /// Verifier privilege class: mechanical, human, or model (self-declared, not authenticated)
         #[arg(long = "class", value_parser = ["mechanical", "human", "model"])]
         verifier_class: String,
         /// Stable verifier identifier (e.g. 'cargo-test:ket-dag', 'claude-judge:v1')
@@ -2057,6 +2057,26 @@ fn cmd_eval(
             eval.calibration_cid = calibration;
 
             let recorded = ket_dag::eval::record_evaluation(&dag, &eval, &agent)?;
+
+            // Project to SQL from the sealed node, like every other DAG
+            // writer: an evaluation wrapper is a DAG node, and one the
+            // projection does not know leaves `verify-projection` divergent.
+            if let Ok(db) = open_db(base) {
+                let node_cid = ket_cas::Cid::from(recorded.node_cid.as_str());
+                let node = dag.get_node(&node_cid)?;
+                let edges = projected_edges(&node);
+                warn_if_projection_failed(db.sync_dag_node(
+                    node_cid.as_str(),
+                    &node.kind.to_string(),
+                    &node.agent,
+                    &node.timestamp,
+                    node.output_cid.as_str(),
+                    "",
+                    &edge_refs(&edges),
+                    node.schema_cid.as_ref().map(|c| c.as_str()),
+                ));
+            }
+
             log_event(
                 &base.join("log"),
                 "eval:record",
