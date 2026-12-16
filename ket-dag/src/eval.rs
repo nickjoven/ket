@@ -11,7 +11,13 @@
 //!   structural `refutes` edges against their target, so storing noisy or
 //!   unprivileged evaluations never pollutes `ket.labelling/v1`.
 //! * Each receipt declares a [`VerifierClass`] (`mechanical`, `human`, `model`)
-//!   making information/tooling privilege explicit.
+//!   making information/tooling privilege explicit. The class is self-declared
+//!   by whoever records the receipt; nothing here authenticates it.
+//! * A receipt is bound to the node named inside the receipt blob. The
+//!   wrapper node's `meta` is an unauthenticated hint and cannot re-point it.
+//! * Audit standing is computed over the same world the labeller uses,
+//!   evaluation nodes included; with nothing promoted it equals
+//!   `ket.labelling/v1` for every node the audit lists.
 //! * A [`WarrantPolicy`] decides at read time which receipts are fresh, which
 //!   classes confer warrant, and which fresh failures promote into virtual
 //!   defeats in grounded labelling.
@@ -773,65 +779,157 @@ pub fn diff_audits(a: &AuditReport, b: &AuditReport) -> AuditDiff {
 
 /// Audit a root closure under a [`WarrantPolicy`].
 ///
-/// Evaluation nodes targeting any node inside the closure are discovered from
-/// CAS automatically and excluded from the subject node list unless explicitly
-/// passed in `roots`.
+/// Standing is computed over the same world `label::label` uses for these
+/// roots: the roots and all their ancestors, evaluation nodes included.
+/// Evaluation nodes are labelled but not listed as subjects unless passed
+/// explicitly in `roots`. Receipts targeting a listed node are discovered
+/// from the whole store.
 pub fn audit(dag: &Dag, roots: &[Cid], policy: &WarrantPolicy) -> Result<AuditReport, EvalError> {
     policy.validate()?;
-    let closure = World::closure(dag, roots)?;
+    let world = World::closure(dag, roots)?;
     let explicit_roots: BTreeSet<String> = roots.iter().map(|c| c.as_str().to_string()).collect();
     let all_nodes = World::all(dag)?;
-    let eval_node_cids: BTreeSet<String> = all_nodes
+    let hidden: BTreeSet<String> = world
         .nodes()
         .iter()
         .filter(|(cid, node)| is_evaluation_node(node) && !explicit_roots.contains(*cid))
         .map(|(cid, _)| cid.clone())
         .collect();
-    let subject = closure.without_nodes(&eval_node_cids);
-    build_audit(dag, &subject, &all_nodes, "closure", roots, policy)
+    build_audit(dag, &world, &hidden, &all_nodes, "closure", roots, policy)
 }
 
 /// Audit every non-evaluation DAG node in the store under a [`WarrantPolicy`].
+///
+/// Standing is computed over the same world `label::label_store` uses: every
+/// DAG node, evaluation nodes included. Evaluation nodes are labelled but not
+/// listed as subjects.
 pub fn audit_store(dag: &Dag, policy: &WarrantPolicy) -> Result<AuditReport, EvalError> {
     policy.validate()?;
     let all_nodes = World::all(dag)?;
-    let eval_node_cids: BTreeSet<String> = all_nodes
+    let hidden: BTreeSet<String> = all_nodes
         .nodes()
         .iter()
         .filter(|(_, node)| is_evaluation_node(node))
         .map(|(cid, _)| cid.clone())
         .collect();
-    let subject = all_nodes.without_nodes(&eval_node_cids);
-    build_audit(dag, &subject, &all_nodes, "store", &[], policy)
+    build_audit(dag, &all_nodes, &hidden, &all_nodes, "store", &[], policy)
 }
 
+/// A node of the labelled world that the report lists (not `hidden`).
+fn subject_node<'a>(world: &'a World, hidden: &BTreeSet<String>, cid: &str) -> Option<&'a DagNode> {
+    if hidden.contains(cid) {
+        None
+    } else {
+        world.nodes().get(cid)
+    }
+}
+
+/// A receipt that confers nothing, reported with the reason.
+fn invalid_entry(
+    eval_node_cid: &str,
+    eval_node: &DagNode,
+    eval: Option<&Evaluation>,
+    reason: String,
+) -> EvaluationEntry {
+    EvaluationEntry {
+        node_cid: eval_node_cid.to_string(),
+        eval_cid: eval_node.output_cid.as_str().to_string(),
+        verifier_class: eval.map_or(VerifierClass::Model, |e| e.verifier_class),
+        verifier_id: eval.map_or_else(|| "unknown".to_string(), |e| e.verifier_id.clone()),
+        verdict: eval.map_or(Verdict::Inconclusive, |e| e.verdict),
+        status: ReceiptStatus::Invalid,
+        target_edge: eval.and_then(|e| e.target_edge.clone()),
+        context_cid: eval.and_then(|e| e.context_cid.clone()),
+        promoted: false,
+        summary: eval.map_or_else(String::new, |e| e.summary.clone()),
+        reason: Some(reason),
+    }
+}
+
+/// Resolve one evaluation wrapper node to the listed nodes it is reported
+/// against, with its qualification under `policy`.
+///
+/// The receipt blob is the only authority for what was evaluated: the target
+/// is the `target_node_cid` *inside the receipt*. The wrapper's
+/// `meta.target_node_cid` is an unauthenticated hint that anyone able to put a
+/// node can write, so it can never re-point a receipt:
+///
+/// * every meta hint agrees with the receipt (or there is none): the receipt
+///   is qualified against the node the receipt names.
+/// * any meta hint names a different node: the wrapper is `invalid`. It
+///   confers no warrant and promotes no attack on any node, and is listed as
+///   `invalid` on the receipt's target and on each node the meta names, where
+///   those are listed subjects.
+/// * the receipt blob is absent or does not parse: there is nothing to bind;
+///   the wrapper is listed as `invalid` on each node its meta names.
+fn bind_receipt(
+    dag: &Dag,
+    eval_node_cid: &str,
+    eval_node: &DagNode,
+    world: &World,
+    hidden: &BTreeSet<String>,
+    policy: &WarrantPolicy,
+) -> Result<Vec<(String, EvaluationEntry)>, EvalError> {
+    let meta_targets: BTreeSet<&str> = eval_node
+        .meta
+        .iter()
+        .filter(|(k, _)| k == "target_node_cid")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let invalid_on = |targets: BTreeSet<&str>, eval: Option<&Evaluation>, reason: String| {
+        targets
+            .into_iter()
+            .filter(|t| subject_node(world, hidden, t).is_some())
+            .map(|t| {
+                let entry = invalid_entry(eval_node_cid, eval_node, eval, reason.clone());
+                (t.to_string(), entry)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let parsed = if dag.cas.exists(&eval_node.output_cid) {
+        // A present but corrupt blob is a storage error, not an invalid receipt.
+        let raw = dag.cas.get(&eval_node.output_cid).map_err(DagError::from)?;
+        Evaluation::from_bytes(&raw).map_err(|e| e.to_string())
+    } else {
+        Err(format!(
+            "receipt blob missing from CAS: {}",
+            eval_node.output_cid.as_str()
+        ))
+    };
+    let eval = match parsed {
+        Ok(eval) => eval,
+        Err(reason) => return Ok(invalid_on(meta_targets, None, reason)),
+    };
+
+    if meta_targets.iter().any(|m| *m != eval.target_node_cid) {
+        let reason = format!(
+            "wrapper meta target_node_cid does not match receipt target_node_cid {}",
+            eval.target_node_cid
+        );
+        let mut targets = meta_targets;
+        targets.insert(eval.target_node_cid.as_str());
+        return Ok(invalid_on(targets, Some(&eval), reason));
+    }
+
+    let Some(target_node) = subject_node(world, hidden, &eval.target_node_cid) else {
+        return Ok(Vec::new());
+    };
+    let target_cid = eval.target_node_cid.clone();
+    let entry = qualify_receipt(dag, eval_node_cid, eval_node, eval, target_node, policy)?;
+    Ok(vec![(target_cid, entry)])
+}
+
+/// Qualify a parsed receipt against the node it names (`target_node` is the
+/// node whose CID is `eval.target_node_cid`).
 fn qualify_receipt(
     dag: &Dag,
     eval_node_cid: &str,
     eval_node: &DagNode,
+    eval: Evaluation,
     target_node: &DagNode,
     policy: &WarrantPolicy,
 ) -> Result<EvaluationEntry, EvalError> {
-    let raw = dag.cas.get(&eval_node.output_cid).map_err(DagError::from)?;
-    let eval = match Evaluation::from_bytes(&raw) {
-        Ok(e) => e,
-        Err(err) => {
-            return Ok(EvaluationEntry {
-                node_cid: eval_node_cid.to_string(),
-                eval_cid: eval_node.output_cid.as_str().to_string(),
-                verifier_class: VerifierClass::Model,
-                verifier_id: "unknown".to_string(),
-                verdict: Verdict::Inconclusive,
-                status: ReceiptStatus::Invalid,
-                target_edge: None,
-                context_cid: None,
-                promoted: false,
-                summary: String::new(),
-                reason: Some(err.to_string()),
-            });
-        }
-    };
-
     let mut invalid_reason: Option<String> = None;
     if eval.target_output_cid != target_node.output_cid.as_str() {
         invalid_reason = Some(format!(
@@ -991,21 +1089,13 @@ fn derive_warrant(entries: &[EvaluationEntry], policy: &WarrantPolicy) -> Warran
     Warrant::Unverified
 }
 
-fn target_cid_for_eval_node(dag: &Dag, node: &DagNode) -> Result<Option<String>, EvalError> {
-    if let Some((_, target)) = node.meta.iter().find(|(k, _)| k == "target_node_cid") {
-        return Ok(Some(target.clone()));
-    }
-    // Fallback: inspect payload if role=evaluation omitted the meta hint.
-    let raw = dag.cas.get(&node.output_cid).map_err(DagError::from)?;
-    if let Ok(eval) = Evaluation::from_bytes(&raw) {
-        return Ok(Some(eval.target_node_cid));
-    }
-    Ok(None)
-}
-
+/// `world` is the set of nodes that is labelled (the same world the labeller
+/// uses for this scope). `hidden` are the nodes of `world` that are labelled
+/// but not listed as subjects. `all_nodes` is where receipts are discovered.
 fn build_audit(
     dag: &Dag,
-    subject: &World,
+    world: &World,
+    hidden: &BTreeSet<String>,
     all_nodes: &World,
     scope: &str,
     roots: &[Cid],
@@ -1018,36 +1108,41 @@ fn build_audit(
         if !is_evaluation_node(eval_node) {
             continue;
         }
-        let Some(target_cid) = target_cid_for_eval_node(dag, eval_node)? else {
-            continue;
-        };
-        let Some(target_node) = subject.nodes().get(&target_cid) else {
-            continue;
-        };
-        let entry = qualify_receipt(dag, eval_cid, eval_node, target_node, policy)?;
-        if entry.promoted {
-            virtual_attackers
-                .entry(target_cid.clone())
+        for (target_cid, entry) in bind_receipt(dag, eval_cid, eval_node, world, hidden, policy)? {
+            if entry.promoted {
+                virtual_attackers
+                    .entry(target_cid.clone())
+                    .or_default()
+                    .insert(eval_cid.clone());
+            }
+            receipts_by_target
+                .entry(target_cid)
                 .or_default()
-                .insert(eval_cid.clone());
+                .push(entry);
         }
-        receipts_by_target
-            .entry(target_cid)
-            .or_default()
-            .push(entry);
     }
 
+    // Label the whole world, evaluation nodes included, exactly as
+    // `ket.labelling/v1` does; only the virtual attackers differ. Stripping
+    // evaluation nodes first would change the support and attack edges the
+    // labeller sees and let the two disagree.
     let labelling =
-        Labelling::of_with_virtual_attacks(subject, &policy.label_policy, &virtual_attackers);
+        Labelling::of_with_virtual_attacks(world, &policy.label_policy, &virtual_attackers);
 
     let mut counts = AuditCounts::default();
     let mut missing: BTreeSet<String> = BTreeSet::new();
     let mut by_output: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut nodes = Vec::with_capacity(subject.len());
+    let mut nodes = Vec::with_capacity(world.len() - hidden.len());
 
-    for (cid, node) in subject.nodes() {
+    for (cid, node) in world.nodes() {
         let nl = labelling.node_label(cid, node);
+        // `missing` / `complete` cover the whole labelled world, as in the
+        // labeller: a gap under an unlisted evaluation node can still make a
+        // listed node `unknown`.
         missing.extend(nl.support_missing.iter().cloned());
+        if hidden.contains(cid) {
+            continue;
+        }
         by_output
             .entry(node.output_cid.as_str())
             .or_default()
@@ -1404,6 +1499,24 @@ mod tests {
         assert_eq!(Evaluation::from_bytes(&e1.to_bytes().unwrap()).unwrap(), e2);
     }
 
+    /// Policies are closed objects at every level: a field the parser would
+    /// drop would otherwise give a report whose policy CID is not the CID of
+    /// the bytes that were passed in.
+    #[test]
+    fn policy_parse_rejects_unknown_fields_at_every_level() {
+        let good = WarrantPolicy::default_mechanical().to_bytes().unwrap();
+        let mut top: serde_json::Value = serde_json::from_slice(&good).unwrap();
+        top["extra"] = serde_json::json!(true);
+        let mut nested: serde_json::Value = serde_json::from_slice(&good).unwrap();
+        nested["label_policy"]["extra"] = serde_json::json!(true);
+        for bad in [top, nested] {
+            assert!(matches!(
+                WarrantPolicy::from_bytes(&serde_json::to_vec(&bad).unwrap()),
+                Err(EvalError::InvalidPolicy(_))
+            ));
+        }
+    }
+
     #[test]
     fn record_rejects_mismatched_output_or_missing_evidence() {
         let (dir, cas) = temp_store("reject_invalid");
@@ -1569,6 +1682,380 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Wrap an existing receipt blob in a hand-built evaluation node, the way
+    /// a raw put or a bundle import can.
+    fn put_wrapper(dag: &Dag, eval_cid: &Cid, meta: Vec<(&str, &str)>, agent: &str) -> Cid {
+        let mut node = DagNode::new_typed(NodeKind::Score, vec![], eval_cid.clone(), agent);
+        node.meta = meta
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        dag.put_node(&node).unwrap()
+    }
+
+    #[test]
+    fn receipt_cannot_be_repointed_through_wrapper_meta() {
+        for verdict in [Verdict::Pass, Verdict::Fail] {
+            let (dir, cas) = temp_store(&format!("repoint_{verdict}"));
+            let dag = Dag::new(&cas);
+
+            // Two derivations of the same output.
+            let (a1, out) = make_node(&dag, b"same output", vec![], "claude");
+            let (b1, b_out) = make_node(&dag, b"same output", vec![], "codex");
+            assert_eq!(out, b_out);
+            assert_ne!(a1, b1);
+
+            let eval = Evaluation::new(
+                a1.as_str(),
+                out.as_str(),
+                VerifierClass::Mechanical,
+                "cargo-test",
+                verdict,
+                vec![],
+                "ran against A1",
+            );
+            let rec = record_evaluation(&dag, &eval, "ci").unwrap();
+            let eval_cid = Cid::from(rec.eval_cid.as_str());
+
+            // A second wrapper reuses the receipt but names B1 in its meta.
+            let forged = put_wrapper(
+                &dag,
+                &eval_cid,
+                vec![("role", EVALUATION_ROLE), ("target_node_cid", b1.as_str())],
+                "mallory",
+            );
+            // So does one that lists the true target first and B1 second.
+            let forged_twice = put_wrapper(
+                &dag,
+                &eval_cid,
+                vec![
+                    ("role", EVALUATION_ROLE),
+                    ("target_node_cid", a1.as_str()),
+                    ("target_node_cid", b1.as_str()),
+                ],
+                "mallory",
+            );
+            // A wrapper with no hint is bound by its receipt, to A1.
+            let unhinted = put_wrapper(&dag, &eval_cid, vec![("role", EVALUATION_ROLE)], "ci-2");
+
+            let policy = WarrantPolicy::default_mechanical();
+            let store = audit_store(&dag, &policy).unwrap();
+            let closure = audit(&dag, std::slice::from_ref(&b1), &policy).unwrap();
+            for report in [&store, &closure] {
+                let b = report.node(b1.as_str()).unwrap();
+                assert_eq!(
+                    b.warrant,
+                    Warrant::Unverified,
+                    "{verdict}: B1 gained warrant"
+                );
+                assert_eq!(b.standing, Label::In, "{verdict}: B1 was defeated");
+                assert!(b.promoted_failures.is_empty());
+                let flagged: BTreeSet<&str> =
+                    b.evaluations.iter().map(|e| e.node_cid.as_str()).collect();
+                assert_eq!(
+                    flagged,
+                    BTreeSet::from([forged.as_str(), forged_twice.as_str()])
+                );
+                for e in &b.evaluations {
+                    assert_eq!(e.status, ReceiptStatus::Invalid);
+                    assert!(!e.promoted);
+                    assert!(e
+                        .reason
+                        .as_deref()
+                        .unwrap()
+                        .contains("does not match receipt target_node_cid"));
+                }
+            }
+
+            // A1 keeps exactly what its own receipt earned.
+            let a = store.node(a1.as_str()).unwrap();
+            let by_status = |want: ReceiptStatus| -> BTreeSet<&str> {
+                a.evaluations
+                    .iter()
+                    .filter(|e| e.status == want)
+                    .map(|e| e.node_cid.as_str())
+                    .collect()
+            };
+            assert_eq!(
+                by_status(ReceiptStatus::Fresh),
+                BTreeSet::from([rec.node_cid.as_str(), unhinted.as_str()])
+            );
+            assert_eq!(
+                by_status(ReceiptStatus::Invalid),
+                BTreeSet::from([forged.as_str(), forged_twice.as_str()])
+            );
+            match verdict {
+                Verdict::Pass => {
+                    assert_eq!(a.warrant, Warrant::VerifiedMechanical);
+                    assert_eq!(a.standing, Label::In);
+                }
+                _ => {
+                    assert_eq!(a.warrant, Warrant::Failed);
+                    assert_eq!(a.standing, Label::Out);
+                    assert_eq!(
+                        a.promoted_failures.iter().collect::<BTreeSet<_>>(),
+                        BTreeSet::from([&rec.node_cid, &unhinted.as_str().to_string()])
+                    );
+                }
+            }
+            assert_eq!(
+                store.counts.warrant.verified_mechanical + store.counts.warrant.failed,
+                1
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn crafted_receipts_are_reported_invalid_and_confer_nothing() {
+        let (dir, cas) = temp_store("crafted_invalid");
+        let dag = Dag::new(&cas);
+        let (n, n_out) = make_node(&dag, b"content", vec![], "claude");
+        let hint = |cid: &Cid| -> Cid {
+            put_wrapper(
+                &dag,
+                cid,
+                vec![("role", EVALUATION_ROLE), ("target_node_cid", n.as_str())],
+                "mallory",
+            )
+        };
+
+        // Receipt bytes written straight to CAS skip `record_evaluation`'s
+        // checks, so the audit has to make them itself.
+        let wrong_out = ket_cas::hash_bytes(b"other content");
+        let wrong_output = Evaluation::new(
+            n.as_str(),
+            wrong_out.as_str(),
+            VerifierClass::Mechanical,
+            "t",
+            Verdict::Pass,
+            vec![],
+            "names another output",
+        );
+        let w_output = hint(&cas.put(&wrong_output.to_bytes().unwrap()).unwrap());
+
+        let absent = ket_cas::hash_bytes(b"never stored");
+        let no_evidence = Evaluation::new(
+            n.as_str(),
+            n_out.as_str(),
+            VerifierClass::Mechanical,
+            "t",
+            Verdict::Fail,
+            vec![absent.as_str().to_string()],
+            "cites evidence that is not in CAS",
+        );
+        let w_evidence = hint(&cas.put(&no_evidence.to_bytes().unwrap()).unwrap());
+
+        let w_garbage = hint(&cas.put(b"not a receipt").unwrap());
+        // The wrapper's payload blob is not in the store at all.
+        let w_absent = hint(&ket_cas::hash_bytes(b"receipt that was never stored"));
+
+        let report = audit_store(&dag, &WarrantPolicy::default_mechanical()).unwrap();
+        let node = report.node(n.as_str()).unwrap();
+        assert_eq!(node.warrant, Warrant::Unverified);
+        assert_eq!(node.standing, Label::In);
+        assert!(node.promoted_failures.is_empty());
+        let reasons: BTreeMap<&str, &str> = node
+            .evaluations
+            .iter()
+            .map(|e| {
+                assert_eq!(e.status, ReceiptStatus::Invalid);
+                (e.node_cid.as_str(), e.reason.as_deref().unwrap())
+            })
+            .collect();
+        assert_eq!(reasons.len(), 4);
+        assert!(reasons[w_output.as_str()].contains("target_output_cid mismatch"));
+        assert!(reasons[w_evidence.as_str()].contains("evidence blob missing"));
+        assert!(reasons[w_garbage.as_str()].contains("parse error"));
+        assert!(reasons[w_absent.as_str()].contains("receipt blob missing"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edge_level_receipts_do_not_confer_node_warrant_or_promote() {
+        let (dir, cas) = temp_store("edge_level");
+        let dag = Dag::new(&cas);
+        let (a, _) = make_node(&dag, b"premise", vec![], "claude");
+        let (b, b_out) = make_node(
+            &dag,
+            b"conclusion",
+            vec![(a.clone(), EdgeKind::Grounds)],
+            "x",
+        );
+
+        for verdict in [Verdict::Pass, Verdict::Fail] {
+            let mut eval = Evaluation::new(
+                b.as_str(),
+                b_out.as_str(),
+                VerifierClass::Mechanical,
+                "entailment-check",
+                verdict,
+                vec![],
+                "about the edge, not the node",
+            );
+            eval.target_edge = Some(TargetEdge {
+                parent_cid: a.as_str().to_string(),
+                kind: EdgeKind::Grounds,
+            });
+            record_evaluation(&dag, &eval, "ci").unwrap();
+        }
+
+        let report = audit_store(&dag, &WarrantPolicy::default_mechanical()).unwrap();
+        let node = report.node(b.as_str()).unwrap();
+        assert_eq!(node.evaluations.len(), 2);
+        assert!(node
+            .evaluations
+            .iter()
+            .all(|e| e.status == ReceiptStatus::Fresh && e.target_edge.is_some() && !e.promoted));
+        assert_eq!(node.warrant, Warrant::Unverified);
+        assert_eq!(node.standing, Label::In);
+        assert!(node.promoted_failures.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_standing_matches_labeller_when_evaluation_nodes_carry_edges() {
+        let (dir, cas) = temp_store("eval_nodes_carry_edges");
+        let dag = Dag::new(&cas);
+
+        // `derived` is supported by a genuine evaluation node.
+        let (target, target_out) = make_node(&dag, b"target", vec![], "claude");
+        let eval = Evaluation::new(
+            target.as_str(),
+            target_out.as_str(),
+            VerifierClass::Model,
+            "judge",
+            Verdict::Pass,
+            vec![],
+            "looks fine",
+        );
+        let rec = record_evaluation(&dag, &eval, "judge").unwrap();
+        let wrapper = Cid::from(rec.node_cid.as_str());
+        let (derived, _) = make_node(
+            &dag,
+            b"built on the evaluation",
+            vec![(wrapper.clone(), EdgeKind::Derives)],
+            "claude",
+        );
+
+        // `victim` is refuted by a crafted node that calls itself an evaluation.
+        let (victim, _) = make_node(&dag, b"victim", vec![], "claude");
+        let (downstream, _) = make_node(
+            &dag,
+            b"built on the victim",
+            vec![(victim.clone(), EdgeKind::Grounds)],
+            "claude",
+        );
+        let mut refuter = DagNode::new_typed(
+            NodeKind::Score,
+            vec![(victim.clone(), EdgeKind::Refutes)],
+            cas.put(b"not a receipt").unwrap(),
+            "mallory",
+        );
+        refuter.meta = vec![("role".to_string(), EVALUATION_ROLE.to_string())];
+        let refuter = dag.put_node(&refuter).unwrap();
+        let (cites_refuter, _) = make_node(
+            &dag,
+            b"cites the refuter",
+            vec![(refuter.clone(), EdgeKind::Grounds)],
+            "claude",
+        );
+
+        // `gapped` is supported by an evaluation node with a missing ground.
+        let absent = ket_cas::hash_bytes(b"a parent that is not in the store");
+        let mut holed = DagNode::new_typed(
+            NodeKind::Score,
+            vec![(absent.clone(), EdgeKind::Grounds)],
+            cas.put(b"also not a receipt").unwrap(),
+            "mallory",
+        );
+        holed.meta = vec![("role".to_string(), EVALUATION_ROLE.to_string())];
+        let holed = dag.put_node(&holed).unwrap();
+        let (gapped, _) = make_node(
+            &dag,
+            b"built on a gap",
+            vec![(holed.clone(), EdgeKind::Derives)],
+            "claude",
+        );
+
+        let mut policy = WarrantPolicy::default_mechanical();
+        policy.promote_fail_to_attack.clear();
+
+        let expect = |report: &AuditReport, cid: &Cid, want: Label| {
+            assert_eq!(report.node(cid.as_str()).unwrap().standing, want);
+        };
+        let agree = |labels: &crate::label::LabelReport, report: &AuditReport| {
+            for n in &report.nodes {
+                assert_eq!(
+                    labels.label_of(&Cid::from(n.cid.as_str())),
+                    Some(n.standing),
+                    "audit and labeller disagree on {}",
+                    n.cid
+                );
+            }
+            assert_eq!(report.missing, labels.missing);
+            assert_eq!(report.complete, labels.complete);
+        };
+
+        // Whole store.
+        let labels = crate::label::label_store(&dag, &policy.label_policy).unwrap();
+        let report = audit_store(&dag, &policy).unwrap();
+        agree(&labels, &report);
+        assert_eq!(report.nodes.len(), 6, "evaluation nodes are not listed");
+        expect(&report, &derived, Label::In);
+        expect(&report, &victim, Label::Out);
+        expect(&report, &downstream, Label::Out);
+        expect(&report, &cites_refuter, Label::In);
+        expect(&report, &gapped, Label::Unknown);
+        assert_eq!(report.missing, vec![absent.as_str().to_string()]);
+        assert!(!report.complete);
+        assert_eq!(
+            report.node(victim.as_str()).unwrap().attackers_in,
+            vec![refuter.as_str().to_string()]
+        );
+
+        // Root closures: the same world as `label` over the same roots.
+        for roots in [
+            vec![derived.clone()],
+            vec![cites_refuter.clone(), downstream.clone()],
+            vec![downstream.clone()],
+            vec![gapped.clone()],
+            vec![refuter.clone()],
+        ] {
+            let labels = crate::label::label(&dag, &roots, &policy.label_policy).unwrap();
+            let report = audit(&dag, &roots, &policy).unwrap();
+            agree(&labels, &report);
+        }
+        let report = audit(&dag, &[cites_refuter.clone(), downstream.clone()], &policy).unwrap();
+        expect(&report, &victim, Label::Out);
+        expect(&report, &downstream, Label::Out);
+        // Without the refuter in the closure, nothing attacks the victim there
+        // either: the labeller says the same.
+        let report = audit(&dag, std::slice::from_ref(&downstream), &policy).unwrap();
+        expect(&report, &victim, Label::In);
+
+        // With promotion on, the virtual attackers are added to that same world.
+        let fail = Evaluation::new(
+            target.as_str(),
+            target_out.as_str(),
+            VerifierClass::Mechanical,
+            "pytest",
+            Verdict::Fail,
+            vec![],
+            "failed",
+        );
+        record_evaluation(&dag, &fail, "ci").unwrap();
+        let report = audit_store(&dag, &WarrantPolicy::default_mechanical()).unwrap();
+        expect(&report, &target, Label::Out);
+        expect(&report, &derived, Label::In);
+        expect(&report, &victim, Label::Out);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // --- 400-graph property test against an independent naive oracle --------
 
     struct Rng(u64);
@@ -1591,9 +2078,15 @@ mod tests {
 
     /// Independent naive sweep-to-fixpoint oracle sharing no engine code with
     /// `build_audit` / `Labelling`.
+    ///
+    /// `world_nodes` is every node that takes part in labelling, evaluation
+    /// nodes included; `hidden` are the evaluation nodes, which are labelled
+    /// but neither reported nor evaluated. `eval_nodes` lists each wrapper
+    /// with the receipt its `output_cid` holds.
     fn naive_audit(
         dag: &Dag,
-        subject_nodes: &BTreeMap<String, DagNode>,
+        world_nodes: &BTreeMap<String, DagNode>,
+        hidden: &BTreeSet<String>,
         eval_nodes: &[(String, DagNode, Evaluation)],
         policy: &WarrantPolicy,
     ) -> BTreeMap<String, (Label, Warrant, BTreeSet<String>)> {
@@ -1601,8 +2094,17 @@ mod tests {
             BTreeMap::new();
         let mut promoted_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
-        for (ev_cid, _, ev) in eval_nodes {
-            let Some(target_node) = subject_nodes.get(&ev.target_node_cid) else {
+        for (ev_cid, wrapper, ev) in eval_nodes {
+            // The receipt names the target. A wrapper whose meta names another
+            // node confers nothing on anyone.
+            let repointed = wrapper
+                .meta
+                .iter()
+                .any(|(k, v)| k == "target_node_cid" && *v != ev.target_node_cid);
+            if repointed || hidden.contains(&ev.target_node_cid) {
+                continue;
+            }
+            let Some(target_node) = world_nodes.get(&ev.target_node_cid) else {
                 continue;
             };
             let mut valid = ev.target_output_cid == target_node.output_cid.as_str();
@@ -1658,28 +2160,28 @@ mod tests {
                 .push((ev_cid.clone(), ev, status, promoted));
         }
 
-        // Build raw support/attack adjacency over subject nodes.
+        // Build raw support/attack adjacency over the whole labelled world.
         let mut support_present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut support_missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut attackers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for cid in subject_nodes.keys() {
+        for cid in world_nodes.keys() {
             support_present.insert(cid.clone(), BTreeSet::new());
             support_missing.insert(cid.clone(), BTreeSet::new());
             attackers.insert(cid.clone(), BTreeSet::new());
         }
-        for (cid, node) in subject_nodes {
+        for (cid, node) in world_nodes {
             let ignored = policy.label_policy.ignore_attacks_by.contains(&node.agent);
             for (p, kind) in node.parent_links() {
                 let ps = p.as_str().to_string();
                 match kind {
                     EdgeKind::Grounds | EdgeKind::Derives => {
-                        if subject_nodes.contains_key(&ps) {
+                        if world_nodes.contains_key(&ps) {
                             support_present.get_mut(cid).unwrap().insert(ps);
                         } else {
                             support_missing.get_mut(cid).unwrap().insert(ps);
                         }
                     }
-                    EdgeKind::Refutes if !ignored && subject_nodes.contains_key(&ps) => {
+                    EdgeKind::Refutes if !ignored && world_nodes.contains_key(&ps) => {
                         attackers.get_mut(&ps).unwrap().insert(cid.clone());
                     }
                     _ => {}
@@ -1691,7 +2193,7 @@ mod tests {
         let mut labels: BTreeMap<String, Label> = BTreeMap::new();
         loop {
             let mut changed = false;
-            for cid in subject_nodes.keys() {
+            for cid in world_nodes.keys() {
                 if labels.contains_key(cid) {
                     continue;
                 }
@@ -1737,7 +2239,7 @@ mod tests {
         // Naive gap sweep for Unknown, rest Contested.
         loop {
             let mut changed = false;
-            for cid in subject_nodes.keys() {
+            for cid in world_nodes.keys() {
                 if labels.contains_key(cid) {
                     continue;
                 }
@@ -1763,13 +2265,13 @@ mod tests {
                 break;
             }
         }
-        for cid in subject_nodes.keys() {
+        for cid in world_nodes.keys() {
             labels.entry(cid.clone()).or_insert(Label::Contested);
         }
 
         // Compute warrants naively.
         let mut out = BTreeMap::new();
-        for cid in subject_nodes.keys() {
+        for cid in world_nodes.keys().filter(|c| !hidden.contains(*c)) {
             let list = by_target.get(cid).map(Vec::as_slice).unwrap_or(&[]);
             let node_list: Vec<_> = list
                 .iter()
@@ -1827,6 +2329,8 @@ mod tests {
         let mut seen_labels: BTreeSet<Label> = BTreeSet::new();
         let mut seen_warrants: BTreeSet<Warrant> = BTreeSet::new();
         let mut saw_promoted_reinstatement = false;
+        let mut saw_strip_divergence = false;
+        let mut saw_repointed_wrapper = false;
 
         let agents = ["claude", "codex", "noisy-agent"];
         let verifiers = ["cargo-test", "human-review", "llm-judge", "noisy-bot"];
@@ -1917,13 +2421,21 @@ mod tests {
                     let cls = classes[rng.below(classes.len())];
                     let verd = verdicts[rng.below(verdicts.len())];
                     let ver_id = verifiers[rng.below(verifiers.len())];
+                    // Sometimes cite a DAG node as evidence: the wrapper then
+                    // has a `grounds` parent and its own standing can fall.
+                    let evidence = if rng.chance(1, 4) {
+                        let (ev_node, _) = &created[rng.below(created.len())];
+                        vec![ev_node.as_str().to_string()]
+                    } else {
+                        vec![]
+                    };
                     let mut ev = Evaluation::new(
                         target_cid.as_str(),
                         target_out.as_str(),
                         cls,
                         ver_id,
                         verd,
-                        vec![],
+                        evidence,
                         format!("g{g_idx}-e{e_idx}"),
                     );
                     ev.context_cid = match rng.below(3) {
@@ -1936,7 +2448,86 @@ mod tests {
                     }
                     let rec = record_evaluation(&dag, &ev, "tester").unwrap();
                     let wnode = dag.get_node(&Cid::from(rec.node_cid.as_str())).unwrap();
+
+                    // Sometimes forge a second wrapper around the same receipt
+                    // whose meta points at another derivation of the same
+                    // output. It must change nothing for either node.
+                    if rng.chance(1, 4) {
+                        let twin = DagNode::new_typed(
+                            NodeKind::Reasoning,
+                            vec![],
+                            target_out.clone(),
+                            "twin",
+                        );
+                        let twin_cid = dag.put_node(&twin).unwrap();
+                        subject_nodes.insert(twin_cid.as_str().to_string(), twin);
+
+                        let mut forged = wnode.clone();
+                        forged.agent = "forger".to_string();
+                        for (k, v) in forged.meta.iter_mut() {
+                            if k == "target_node_cid" {
+                                *v = twin_cid.as_str().to_string();
+                            }
+                        }
+                        let forged_cid = dag.put_node(&forged).unwrap();
+                        eval_nodes.push((forged_cid.as_str().to_string(), forged, ev.clone()));
+                        saw_repointed_wrapper = true;
+                    }
                     eval_nodes.push((rec.node_cid, wnode, ev));
+                }
+            }
+
+            // The labelled world: subject nodes plus every evaluation node.
+            let mut hidden: BTreeSet<String> = BTreeSet::new();
+            let mut world_nodes = subject_nodes.clone();
+            for (cid, wrapper, _) in &eval_nodes {
+                hidden.insert(cid.clone());
+                world_nodes.insert(cid.clone(), wrapper.clone());
+            }
+
+            // Sometimes a crafted `role=evaluation` node that carries a real
+            // `refutes` edge (not a receipt: reachable through a raw put or a
+            // bundle import). The labeller counts it as an attack; so must the
+            // audit.
+            if rng.chance(1, 3) {
+                let (victim, _) = &created[rng.below(created.len())];
+                let blob = cas
+                    .put(format!("g{g_idx}-not-a-receipt").as_bytes())
+                    .unwrap();
+                let mut crafted = DagNode::new_typed(
+                    NodeKind::Score,
+                    vec![(victim.clone(), EdgeKind::Refutes)],
+                    blob,
+                    agents[rng.below(agents.len())],
+                );
+                crafted.meta = vec![("role".to_string(), EVALUATION_ROLE.to_string())];
+                let cid = dag.put_node(&crafted).unwrap();
+                hidden.insert(cid.as_str().to_string());
+                world_nodes.insert(cid.as_str().to_string(), crafted);
+            }
+
+            // Subject nodes that depend on evaluation nodes: supported by one,
+            // or refuting one.
+            let eval_cids: Vec<String> = hidden.iter().cloned().collect();
+            if !eval_cids.is_empty() {
+                for d_idx in 0..rng.below(3) {
+                    let parent = Cid::from(eval_cids[rng.below(eval_cids.len())].as_str());
+                    let kind = match rng.below(3) {
+                        0 => EdgeKind::Grounds,
+                        1 => EdgeKind::Derives,
+                        _ => EdgeKind::Refutes,
+                    };
+                    let mut links = vec![(parent, kind)];
+                    if rng.chance(1, 2) {
+                        let (other, _) = &created[rng.below(created.len())];
+                        links.push((other.clone(), EdgeKind::Grounds));
+                    }
+                    let out = cas.put(format!("g{g_idx}-dep{d_idx}").as_bytes()).unwrap();
+                    let agent = agents[rng.below(agents.len())];
+                    let node = DagNode::new_typed(NodeKind::Reasoning, links, out, agent);
+                    let cid = dag.put_node(&node).unwrap();
+                    subject_nodes.insert(cid.as_str().to_string(), node.clone());
+                    world_nodes.insert(cid.as_str().to_string(), node);
                 }
             }
 
@@ -1967,12 +2558,23 @@ mod tests {
                 (&p_any_ctx, &r_any),
                 (&p_noprom, &r_noprom),
             ] {
-                let oracle = naive_audit(&dag, &subject_nodes, &eval_nodes, pol);
+                let oracle = naive_audit(&dag, &world_nodes, &hidden, &eval_nodes, pol);
                 assert_eq!(
                     rep.nodes.len(),
                     oracle.len(),
                     "graph {g_idx} node count mismatch"
                 );
+                assert_eq!(oracle.len(), subject_nodes.len());
+                // Labelling with the evaluation nodes stripped out first (the
+                // defect this guards against) must be distinguishable here.
+                let stripped =
+                    naive_audit(&dag, &subject_nodes, &BTreeSet::new(), &eval_nodes, pol);
+                if stripped
+                    .iter()
+                    .any(|(cid, (label, _, _))| oracle[cid].0 != *label)
+                {
+                    saw_strip_divergence = true;
+                }
                 for n in &rep.nodes {
                     let (want_s, want_w, want_p) = &oracle[&n.cid];
                     assert_eq!(
@@ -1998,12 +2600,45 @@ mod tests {
 
             // Empty promotion must match ket.labelling/v1 on standing for every subject node.
             let lbl_v1 = crate::label::label_store(&dag, &p_noprom.label_policy).unwrap();
+            assert_eq!(r_noprom.nodes.len(), subject_nodes.len());
             for n in &r_noprom.nodes {
                 assert_eq!(
                     lbl_v1.label_of(&Cid::from(n.cid.as_str())),
                     Some(n.standing),
                     "graph {g_idx}: empty promote_fail_to_attack diverged from ket.labelling/v1"
                 );
+            }
+            assert_eq!(r_noprom.missing, lbl_v1.missing);
+            assert_eq!(r_noprom.complete, lbl_v1.complete);
+
+            // The same holds for a root closure, where the labeller and the
+            // audit must agree on the world as well (every fourth graph, to
+            // bound the run time).
+            let roots: Vec<Cid> = subject_nodes
+                .keys()
+                .filter(|_| g_idx % 4 == 0 && rng.chance(1, 3))
+                .map(|c| Cid::from(c.as_str()))
+                .collect();
+            if !roots.is_empty() {
+                let lbl_closure =
+                    crate::label::label(&dag, &roots, &p_noprom.label_policy).unwrap();
+                let aud_closure = audit(&dag, &roots, &p_noprom).unwrap();
+                for n in &aud_closure.nodes {
+                    assert_eq!(
+                        lbl_closure.label_of(&Cid::from(n.cid.as_str())),
+                        Some(n.standing),
+                        "graph {g_idx}: closure audit diverged from ket.labelling/v1"
+                    );
+                }
+                let listed: BTreeSet<&str> =
+                    aud_closure.nodes.iter().map(|n| n.cid.as_str()).collect();
+                for nl in &lbl_closure.nodes {
+                    assert_eq!(
+                        listed.contains(nl.cid.as_str()),
+                        !hidden.contains(&nl.cid),
+                        "graph {g_idx}: closure audit lists exactly the non-evaluation nodes"
+                    );
+                }
             }
 
             // Check whether any node was reinstated from Out -> In via a promoted mechanical failure!
@@ -2018,6 +2653,17 @@ mod tests {
             let d_ab = diff_audits(&r_mech, &r_mc);
             let d_ba = diff_audits(&r_mc, &r_mech);
             assert_eq!(d_ab.changed_count, d_ba.changed_count);
+            for (x, y) in d_ab.changes.iter().zip(&d_ba.changes) {
+                assert_eq!(x.cid, y.cid);
+                assert_eq!(
+                    (x.before_standing, x.before_warrant),
+                    (y.after_standing, y.after_warrant)
+                );
+                assert_eq!(
+                    (x.after_standing, x.after_warrant),
+                    (y.before_standing, y.before_warrant)
+                );
+            }
 
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -2045,6 +2691,14 @@ mod tests {
         assert!(
             saw_promoted_reinstatement,
             "400 graphs never exercised promoted-failure reinstatement"
+        );
+        assert!(
+            saw_strip_divergence,
+            "400 graphs never made an evaluation node matter to a subject node's standing"
+        );
+        assert!(
+            saw_repointed_wrapper,
+            "400 graphs never forged a re-pointed wrapper"
         );
     }
 }

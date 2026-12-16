@@ -115,6 +115,7 @@ impl SupportRule {
 /// The reading rules a labelling is computed under. Not part of any node:
 /// recorded in each report with the content address of its canonical bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub support: SupportRule,
     /// Agents whose `refutes` links are not counted as attacks.
@@ -248,16 +249,6 @@ impl World {
 
     pub(crate) fn nodes(&self) -> &BTreeMap<String, DagNode> {
         &self.nodes
-    }
-
-    pub(crate) fn without_nodes(&self, exclude: &BTreeSet<String>) -> World {
-        let nodes = self
-            .nodes
-            .iter()
-            .filter(|(cid, _)| !exclude.contains(*cid))
-            .map(|(cid, node)| (cid.clone(), node.clone()))
-            .collect();
-        World { nodes }
     }
 }
 
