@@ -2257,6 +2257,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A tool call that writes adds exactly one log line, whatever text the
+    /// client puts in its free-text arguments. `ket_eval_record` logs the
+    /// caller's `agent`; a newline there used to start a second line that
+    /// read as a separate, well-formed entry.
+    #[test]
+    fn caller_text_cannot_forge_a_log_entry() {
+        let (cas, dir) = scratch_cas("log_forgery");
+        let log = ket_cas::log::log_path_for(&cas);
+        let lines = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let target = call(
+            &cas,
+            "ket_dag_link",
+            json!({ "content": "claim", "kind": "reasoning", "agent": "a" }),
+        )
+        .unwrap()["node_cid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        for brk in ["\n", "\r\n", "\r", "\u{85}", "\u{2028}"] {
+            let evil = format!("x{brk}1999-01-01T00:00:00Z | dag:create | forged-entry");
+            let writes = [
+                (
+                    "ket_eval_record",
+                    json!({
+                        "target": target, "verifier_class": "model", "verdict": "pass",
+                        "verifier": evil, "summary": evil, "agent": evil,
+                    }),
+                ),
+                (
+                    "ket_dag_link",
+                    json!({ "content": evil, "kind": "reasoning", "agent": evil }),
+                ),
+                (
+                    "ket_store_reasoning",
+                    json!({ "content": evil, "agent": evil }),
+                ),
+                ("ket_put", json!({ "content": evil })),
+            ];
+            for (tool, params) in writes {
+                let before = lines();
+                call(&cas, tool, params).unwrap();
+                assert_eq!(lines(), before + 1, "{tool} with {brk:?}");
+            }
+        }
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.lines().all(|l| !l.starts_with("1999-")), "{text}");
+        let entries = ket_cas::log::read(&log, usize::MAX).unwrap();
+        assert!(entries.iter().all(|e| !e.detail.contains("forged-entry")
+            || (e.event == "eval:record" && e.detail.starts_with("node="))));
+        assert!(text.contains("agent=x\\n1999-01-01T00:00:00Z | dag:create | forged-entry"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn eval_record_rejects_unknown_params_and_invalid_class() {
         let (cas, dir) = scratch_cas("eval_reject");
