@@ -1235,6 +1235,63 @@ fn mcp_eval_record_keeps_projection_clean() {
     assert!(log.contains("eval:record"), "{log}");
 }
 
+/// One command, one log line: text the user supplies (an agent name, a file
+/// name, a snapshot name) cannot start a second line that reads as a
+/// separate entry. Needs no Dolt.
+#[test]
+fn user_text_cannot_forge_a_log_entry() {
+    let (ket_dir, dir) = fresh_ket("log-forgery");
+    let target = create_node(
+        &ket_dir,
+        "claim",
+        &["--kind", "reasoning", "--agent", "claude"],
+    );
+    let log_path = ket_dir.join("log");
+    let lines = || std::fs::read_to_string(&log_path).unwrap().lines().count();
+    let evil = "x\n1999-01-01T00:00:00Z | dag:create | forged-entry";
+
+    let before = lines();
+    ket_json(
+        &ket_dir,
+        &[
+            "eval",
+            "record",
+            "--target",
+            &target,
+            "--class",
+            "model",
+            "--verifier",
+            "judge",
+            "--verdict",
+            "pass",
+            "--agent",
+            evil,
+        ],
+    );
+    assert_eq!(lines(), before + 1, "eval record --agent");
+
+    // A file whose name holds a newline: `put` logs the path.
+    let odd_file = dir.path().join(evil.replace('/', "_"));
+    std::fs::write(&odd_file, "content").unwrap();
+    let before = lines();
+    ket_json(&ket_dir, &["put", odd_file.to_str().unwrap()]);
+    assert_eq!(lines(), before + 1, "put <path>");
+
+    let before = lines();
+    let (ok, _, stderr) = ket(&ket_dir, &["snapshot", "create", evil]);
+    assert!(ok, "snapshot create: {stderr}");
+    assert_eq!(lines(), before + 1, "snapshot create <name>");
+
+    let text = std::fs::read_to_string(&log_path).unwrap();
+    assert!(text.lines().all(|l| !l.starts_with("1999-")), "{text}");
+    let (_, shown, _) = ket(&ket_dir, &["--json", "log", "-n", "100"]);
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    for entry in shown.as_array().unwrap() {
+        assert_ne!(entry["detail"], "forged-entry", "{entry}");
+    }
+    assert!(text.contains("agent=x\\n1999-01-01T00:00:00Z | dag:create | forged-entry"));
+}
+
 // --- helpers ---
 
 fn has_dolt() -> bool {
