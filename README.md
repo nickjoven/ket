@@ -154,6 +154,8 @@ The `/data` volume persists your ket store across runs. Add the Dolt sidecar wit
 - `ket dag invalidated <cid>` — Treat a node as refuted and report downstream support loss as versioned JSON (`--with-recorded-refutations`, `--include-intact`, `--max-nodes N`). Works with CAS alone.
 - `ket dag label <cid>... | --all` — Label every node in a view `in`, `out`, `contested` or `unknown` from its support and the refutations in that view (`ket.labelling/v1`). A refuted refutation no longer counts. `--support all` (default) treats support parents as linked premises; `--support any` needs only one standing parent, the reading for citation graphs. `--ignore-attacks-by <agent>` drops one agent's refutations. The report records the policy and its CID. Works with CAS alone.
 - `ket dag consistent --a <cid>... --b <cid>...` — Whether two views agree: every node whose status changes when they are combined, with a CID path to where the other view enters (`ket.consistency/v1`). Takes the same policy flags.
+- `ket eval record --target <cid> --class mechanical|human|model --verifier <id> --verdict pass|fail|inconclusive` — Record an evaluation receipt for a node (`ket.evaluation/v1`). The class is self-declared, not authenticated. `ket eval policy --preset mechanical|model-consensus` prints a warrant policy. See [docs/evaluation-contract.md](docs/evaluation-contract.md).
+- `ket dag audit <cid>... | --all [--policy <preset|file|cid>] [--compare-policy ...]` — Report each node's standing (as `dag label`) and its warrant from recorded evaluations (`ket.audit/v1`). Works with CAS alone.
 - `ket dag drift <path> <cid>` — Detect file drift
 - `ket link create <from> <to> <rel>` / `ket link ls <cid>` — Soft links (supersedes, contradicts, etc.)
 - `ket merge <content> --parents <cid>[:<kind>]...` — Multi-parent merge node (`--edge-kind`, `--content-file`)
@@ -200,9 +202,9 @@ The `/data` volume persists your ket store across runs. Add the Dolt sidecar wit
 
 ## MCP Integration
 
-Ket exposes 22 tools over MCP (Model Context Protocol) for agent integration.
+Ket exposes 24 tools over MCP (Model Context Protocol) for agent integration.
 
-**Dolt is optional.** The MCP server starts with CAS alone — 15 of 20 tools work without Dolt. Only scoring, tasks, calibration, and soft links require it.
+**Dolt is optional.** The MCP server starts with CAS alone — 19 of 24 tools work without Dolt. Only scoring, tasks, calibration, and soft links require it.
 
 | Tool | What it does | Needs Dolt? |
 |------|-------------|-------------|
@@ -214,6 +216,8 @@ Ket exposes 22 tools over MCP (Model Context Protocol) for agent integration.
 | `ket_invalidated` | Downstream support loss, CID witnesses and completeness | No |
 | `ket_label` | Label a view `in`/`out`/`contested`/`unknown` under a support and trust policy | No |
 | `ket_consistent` | Whether two views agree, with a CID path for each disagreement | No |
+| `ket_eval_record` | Record an evaluation receipt (`ket.evaluation/v1`) for a node; the verifier class is self-declared | No (mirrored to SQL with Dolt) |
+| `ket_dag_audit` | Two-axis audit: standing × warrant under a warrant policy (`ket.audit/v1`), or a policy-replay diff | No |
 | `ket_dag_ls` | List/filter DAG nodes | No |
 | `ket_check_drift` | Detect file changes (expected vs actual CID) | No |
 | `ket_search` | Full-text content search | No |

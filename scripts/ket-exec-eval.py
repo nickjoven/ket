@@ -6,6 +6,13 @@ execution receipt (command, exit_code, stdout, stderr) in ket CAS, and records
 a `ket.evaluation/v1` receipt with `--class mechanical`.
 
 Standard-library only. Exits with the wrapped command's exit code.
+
+Limitation: the verdict is `pass` on exit 0 and `fail` on anything else. A
+crash, a signal, a usage error, a shell's 127 for a missing tool and a timeout
+are all recorded as a mechanical `fail`, the same as a failing check, and the
+default warrant policy promotes that to a structural defeat. The exit code and
+`timed_out` are kept in the evidence blob. If the command cannot be started at
+all, nothing is recorded. See docs/evaluation-contract.md, section 5.
 """
 
 from __future__ import annotations
