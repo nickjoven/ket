@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""Run every qkl1 recovery-review suite and write docs/durable-pilot/evaluation.json.
+"""Run every qkl1 recovery-review suite and write one evaluation file.
 
 Each suite runs in its own temporary stores. The evaluation records the
 ket commit under test, tool versions, and per-case verdicts; values that
 vary run to run (CIDs, Dolt hashes, temp paths) are left out so two runs
 on the same code produce the same file.
 
-Usage: python3 -I scripts/durable_pilot/run_all.py --ket target/debug/ket [--workdir DIR]
-           [--lemma-src DIR --transfer FILE --lemma-head REV --quod-head REV]
+--out is required and has no default: the evaluation files committed under
+docs/durable-pilot/ are records of the builds they name, and a rerun on
+another build must not overwrite them by accident.
+
+`ket_under_test` is read from the git history of the checkout these scripts
+run in, not from the --ket binary, so it is only right when --ket was built
+from that same checkout.
+
+Usage: python3 -I scripts/durable_pilot/run_all.py --ket target/debug/ket --out FILE
+           [--workdir DIR] [--lemma-src DIR --transfer FILE --lemma-head REV --quod-head REV]
 
 With --lemma-src, the lemma adapter cross-check also runs (ket must be on
 PATH for it, as the adapter calls ket by name).
@@ -23,7 +31,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-OUT = REPO / "docs" / "durable-pilot" / "evaluation.json"
 
 
 def run(args, isolation="-I"):
@@ -47,7 +54,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ket", required=True)
     ap.add_argument("--workdir", default=None)
-    ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--out", required=True, help="evaluation file to write (no default)")
     ap.add_argument("--lemma-src", default=None, help="directory containing the lemma package")
     ap.add_argument("--transfer", default=None, help="QUOD fixture-transfer.json the adapter imports")
     ap.add_argument("--lemma-head", default=None, help="lemma adapter commit under test")
@@ -114,7 +121,8 @@ def main():
         "role": "RECOVERY_REVIEW",
         "contract": {"frozen": "d92296f", "clarification": "7724c54 (C1)"},
         # The last commit touching ket's code, not HEAD: committing this file
-        # moves HEAD, but the code under test does not change.
+        # moves HEAD, but the code under test does not change. This describes
+        # the checkout, so --ket must have been built from it.
         "ket_under_test": git("log", "-1", "--format=%H", "--", "Cargo.toml", "Cargo.lock", "ket-*"),
         "environment": {"python": sys.version.split()[0], "dolt": dolt_version},
         "fixture_only": True,

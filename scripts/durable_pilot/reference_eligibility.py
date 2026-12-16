@@ -133,8 +133,10 @@ CASES = {
 
 
 # The contract checker's 15 named precedence cases (check_contract.py at
-# d92296f), re-expressed in this module's terms. Added after the reading
-# above was written, to compare the two mechanically.
+# d92296f), transcribed by hand into this module's terms after the reading
+# above was written. The self-test runs this module's evaluator on them; it
+# does not import or run check_contract.py, so a transcription error here
+# would not be caught mechanically.
 _MISSING = [{"required": True, "integrity": "missing"}]
 _CORRUPT = [{"required": True, "integrity": "corrupt"}]
 CONTRACT_CASES = {
