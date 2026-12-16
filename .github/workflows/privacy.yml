@@ -1,0 +1,24 @@
+name: privacy
+
+# This file is a reference, not an implementation. The check lives in
+# nickjoven/ci and is maintained in one place. Do not add steps here.
+#
+# It refuses home directories, machine-generated commit identities, agent
+# scratch paths and tailnet addresses in what a change adds. Deliberate
+# exceptions: `privacy:allow` on the line, or a path glob in .privacy-allow.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    uses: nickjoven/ci/.github/workflows/privacy.yml@main
+    with:
+      full-tree: true   # this tree is clean; keep it that way
+    secrets:
+      PRIVACY_TOKENS: ${{ secrets.PRIVACY_TOKENS }}
