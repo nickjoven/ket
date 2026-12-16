@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """qkl1 RECOVERY_REVIEW: ket's CAS -> SQL projection crash window.
 
-`ket dag create` writes content and node to CAS, then projects the node to
-Dolt, then appends the mutation log. This harness puts a real crash (SIGKILL
-of the ket process group) exactly between the CAS write and the projection,
-using a `dolt` shim placed first on PATH: when ket issues the dag_nodes
-INSERT, the shim marks a file and blocks, and the harness kills ket. No ket
-code is modified. Every case runs in its own temporary store.
+`ket dag create` writes content and node to CAS and then projects the node to
+Dolt. This harness puts a real crash (SIGKILL of the ket process group)
+exactly between the CAS write and the projection, using a `dolt` shim placed
+first on PATH: when ket issues the dag_nodes INSERT, the shim marks a file and
+blocks, and the harness kills ket. No ket code is modified. Every case runs in
+its own temporary store.
+
+Where the mutation log is written depends on the build. At 6c43923, the build
+the committed `evaluation.json` and `evaluation-final.json` record, the log
+line came last, after the projection. Since the DAG create recovery change
+(`docs/dag-recovery.md`), ket appends `dag:create:intent` before the node
+reaches CAS and `dag:create` after it, both before the projection. The harness
+counts only the `dag:create` operation, so one create is one logged create on
+either build.
 
 Cases:
   baseline             uninterrupted create (the matched comparison)
@@ -99,10 +107,21 @@ class Store:
         return found
 
     def logged_creates(self):
+        """Log lines whose operation is exactly `dag:create`.
+
+        A log line is `timestamp | operation | detail`. The operation is
+        compared whole: `dag:create:intent` and `dag:recover` are different
+        operations and are not creates.
+        """
         log = self.root / ".ket" / "log"
         if not log.exists():
             return []
-        return [line for line in log.read_text().splitlines() if "dag:create" in line]
+        found = []
+        for line in log.read_text().splitlines():
+            fields = [f.strip() for f in line.split("|")]
+            if len(fields) >= 2 and fields[1] == "dag:create":
+                found.append(line)
+        return found
 
     def verify(self):
         r = self.run("verify-projection")
@@ -124,6 +143,15 @@ class Store:
 
     def close(self):
         shutil.rmtree(self.root, ignore_errors=True)
+
+
+def kill_group(p):
+    """SIGKILL the process group of `p` and reap it; a group already gone is fine."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    p.wait()
 
 
 def verdict(expected, observed):
@@ -155,11 +183,10 @@ def case_crash_in_window(s):
     deadline = time.monotonic() + 60
     while not mark.exists():
         if p.poll() is not None or time.monotonic() > deadline:
-            os.killpg(p.pid, signal.SIGKILL)
+            kill_group(p)
             raise RuntimeError("ket never reached the projection statement")
         time.sleep(0.02)
-    os.killpg(p.pid, signal.SIGKILL)
-    p.wait()
+    kill_group(p)
 
     orphans = s.nodes_in_cas()
     after_crash = s.verify()
