@@ -38,8 +38,21 @@
     "Synthetic CPU integration only; no production ledger hook or scientific validity claim",
     "Original LEMMA Git history absent: exact adapter bytes reconstructed and delta applied in isolated local Git checkout",
     "QUOD producer tests and lint not rerun: producer test sources and pytest/ruff absent locally; transferred Y40 reports retained",
-    "Notebook confirms existing ket CAS-to-SQL crash window, duplicate retry node and failed projection exit 0; these substrate findings remain open",
+    "Notebook confirmed the ket CAS-to-SQL crash window, duplicate retry node and failed projection exit 0; these substrate findings were open when this closeout was written (see status_since_closeout)",
     "Source Dolt history not transferred; fresh local snapshot and receipt verification passed"
   ],
-  "artifacts_directory": "/home/nick/handoff/in/qkl1-final-closeout"
+  "artifacts_directory": "$QKL1_CLOSEOUT (the imported closeout directory; not in this repository)",
+  "status_since_closeout": {
+    "dated": "2026-12-15",
+    "closeout_ket_code": "6c43923f9e51046750089480debcebb95d91c700 (the ket code at closeout commit 7ce0492)",
+    "superseded_by": "ket PR #26 (DAG create recovery), docs/dag-recovery.md",
+    "closed": [
+      "unlogged node after a crash between CAS and projection: dag:create is now logged before the projection",
+      "failed projection exit 0: it now exits 1 and names the node to recover"
+    ],
+    "unchanged_by_design": [
+      "a blind dag create retry makes a second node; dag recover <node-cid> is the supported path"
+    ],
+    "rerun": "docs/durable-pilot/evaluation-post-26.json (39 cases, 38 as expected, 1 finding) and docs/durable-pilot/verify.ipynb (29/29, section 4 rewritten for the new behaviour), both on this branch merged with main, ket code at 07c60d3"
+  }
 }

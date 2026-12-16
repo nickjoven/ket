@@ -1,6 +1,6 @@
 # qkl1 recovery review: report
 
-Role: RECOVERY_REVIEW (NucBoxk11, Claude session d5878264).
+Role: RECOVERY_REVIEW (one agent session on the reviewing machine).
 Contract: frozen `d92296f`, with coordinator clarification C1 (`7724c54`).
 ket code under test: `6c43923`.
 Adapters under test: lemma `164567b` (module SHA-256 `8eaf8f29…`), fed by the
@@ -14,23 +14,71 @@ Every result is from synthetic fixtures in isolated temporary stores.
 Nothing here exercises a live run, service, checkpoint, Lean, a solver or a
 GPU.
 
-Reproduce:
+## Status on 2026-12-15: ket has changed since this review
+
+Everything from "Results at ket `6c43923`" down is the review as written
+against ket `6c43923`, and its ket results describe that build only. ket's
+DAG create recovery change (PR #26, merge `e610eb8`) came afterwards;
+`docs/dag-recovery.md` is the current contract for an interrupted create.
+
+The harness and the notebook were rerun on this branch merged with `main`
+(ket code at `07c60d3`, dolt 2.1.10, final lemma adapter `1a81198`):
+
+- `run_all.py`: 39 cases, 38 as expected, 1 finding, recorded in
+  `evaluation-post-26.json`;
+- `verify.ipynb`: 29 of 29 checks pass, with section 4 rewritten to assert
+  the behaviour below. Its stored output is from this rerun.
+
+What the review recorded about ket's crash window, and where each part
+stands:
+
+| Recorded at `6c43923` | On the rerun | Status |
+|---|---|---|
+| A crash between CAS publication and the projection leaves the node in CAS with no `dag:create` log line. | After the same crash the log has one `dag:create` line naming the node, and a `dag:create:intent` line before it. | Closed by PR #26. |
+| A failed projection exits 0 with only a warning. | It exits 1, and the message names the node and `dag recover`. | Closed by PR #26. |
+| Retrying `dag create` makes a second node, because the timestamp is in the CID. | Still does: two nodes after the retry. | Unchanged, by design. `docs/dag-recovery.md` says not to retry `dag create` and to use `dag recover <node-cid>`. |
+
+So `projection_fails` is now as expected, and `crash_in_window` is still a
+`finding` for the third row alone: its expectation is the contract's, that a
+retry reuses the node's identity. The frozen protocol already forbids
+wall-clock `dag create` on retry, so the pilot does not depend on it. This
+harness does not exercise `dag recover`; `scripts/test_dag_recovery.py` does,
+and CI runs it.
+
+One harness error was corrected for the rerun. `ket_projection_window.py`
+counted any log line containing `dag:create`, so on a build with PR #26 it
+also counted `dag:create:intent` and reported the healthy control case as a
+finding. It now compares the operation field whole. With that correction a
+`6c43923` build and the final adapter still reproduce `evaluation-final.json`
+byte for byte. `evaluation.json` (adapter `164567b`) was not rerun.
+
+## Reproduce
 
 ```sh
 cargo build -p ket-cli
 PATH=$(pwd)/target/debug:$PATH python3 -I scripts/durable_pilot/run_all.py \
-    --ket target/debug/ket --lemma-src LEMMA/src --transfer fixture-transfer.json \
-    --lemma-head 164567b --quod-head 86c7c8a
+    --ket target/debug/ket --out /tmp/qkl1-evaluation.json \
+    --lemma-src LEMMA/src --transfer fixture-transfer.json \
+    --lemma-head 1a81198 --quod-head 86c7c8a
 ```
 
-`LEMMA` is a tree with the delivery's `lemma.patch` applied. The patch only
-adds files, so any directory works as the base.
+`LEMMA` is a tree with a delivery's patch applied: `lemma.patch` from the
+first delivery for `164567b`, `lemma-full.patch` from the closeout for
+`1a81198`. Either patch only adds files, so any directory works as the base.
+Neither the adapter source nor the transfer is in this repository.
 
-That command rewrites `evaluation.json`. Two runs on the same code produce
-byte-identical files, because run-varying values (CIDs, Dolt hashes, temp
-paths) are left out.
+`--out` is required, so the command never overwrites a committed record.
+Compare its output with the committed file for the build and adapter you
+ran: `evaluation.json` (ket `6c43923`, lemma `164567b`),
+`evaluation-final.json` (ket `6c43923`, lemma `1a81198`) or
+`evaluation-post-26.json` (ket `07c60d3`, lemma `1a81198`). Two runs on the
+same code produce byte-identical files, because run-varying values (CIDs,
+Dolt hashes, temp paths) are left out. `ket_under_test` is read from the
+checkout's git history, so run from a checkout of the commit the binary was
+built from; on this branch before it is merged with `main` that field reads
+`e30c819` and the rest of the file is the same.
 
-## Results
+## Results at ket `6c43923`
 
 39 cases: 34 as expected, 5 findings (2 about ket, 3 about the lemma
 adapter, all from one cause). In every suite, expectations encode
@@ -52,9 +100,11 @@ publication and before projection, with no change to ket.
 
 Both findings shaped the contract. The frozen protocol forbids wall-clock
 `dag create` on retry and requires fixed canonical node bytes. It also
-requires `verify-projection` rather than trusting the exit status. These
-remain findings about ket, but the contract no longer depends on the
-behaviour.
+requires `verify-projection` rather than trusting the exit status. At
+`6c43923` these were findings about ket that the contract did not depend
+on. The missing log line and the exit 0 have since been closed in ket; the
+second node on a blind retry remains by design (see the status section
+above).
 
 ### Dolt receipt mechanics (`dolt_snapshot_probe.py`, dolt 2.1.10)
 
@@ -146,12 +196,15 @@ byte-identical to the one tested above. On this box:
   (changed policy now `needs_revalidation`; a failed calibration or a failed
   quod gate with another requested policy now stays `blocked`);
 - `run_all.py` with the final adapter (`evaluation-final.json`): 39 cases,
-  37 as expected, 2 findings. The 2 are ket's crash-window findings, which
-  remain open;
-- `verify.ipynb` as updated in `7ce0492` (reviewed below): 29 of 29 checks pass
-  on an independent rerun.
+  37 as expected, 2 findings. The 2 are ket's crash-window findings as of
+  `6c43923`, open when this was written and since addressed in ket (see the
+  status section above);
+- `verify.ipynb` as updated in `7ce0492` (reviewed below): 29 of 29 checks
+  passed on an independent rerun against ket `6c43923`. Section 4 of the
+  notebook has since been rewritten for ket after PR #26, so the committed
+  notebook is no longer that run.
 
-`7ce0492`, committed to this branch by another NUC session, turns the
+`7ce0492`, committed to this branch by another session, turns the
 notebook's L1 section into a regression check with the reconstructed `164567b`
 module as its negative control, and adds `closeout-nuc.json`. Reviewed: the
 provenance chain now covers the final bundle and ties the delta back to the
@@ -171,8 +224,8 @@ were the L1 findings, as `evaluation.json` records.
 
 - The quod producer's own tests: they need the ee85 source capsule (packet
   `49744664`), which is not on this box. The producer is covered here only
-  through the transfer it emitted, which lemma's import verifies. Y40
-  Claude 971d24a9 reviewed it read-only (bus 1150-1152), and the fixes are in
+  through the transfer it emitted, which lemma's import verifies. The Y40
+  reviewer reviewed it read-only (bus 1150-1152), and the fixes are in
   `86c7c8a`.
 - An independent check of lemma's `publish_projection` receipt against a
   real sealed manifest. The adapter's own test covers it. The Dolt sequence
