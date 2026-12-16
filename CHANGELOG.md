@@ -20,6 +20,11 @@ ket adheres to semantic versioning.
   `python3` is 3.14). The Python-facing API is unchanged.
 
 ### Fixed
+- **A log entry is always one line.** `ket_cas::log::append` escapes line
+  breaks and other control characters (tab excepted) in the event and detail
+  (`\n`, `\r`, `\u{85}`, ...), so text a caller supplies, such as an agent
+  name or a file name, cannot start a second line that reads as a separate
+  entry. Entries without such characters are written byte for byte as before.
 - **Every `ket run` ends in a recorded state (#23).** SIGINT/SIGTERM and the
   new `--timeout <seconds>` kill the agent and leave the task `failed` with
   phase `interrupted` / `timeout` and the reason in its meta; before, an
@@ -144,6 +149,20 @@ ket adheres to semantic versioning.
   unreadable: that is "cannot check", not "missing".
 
 ### Added
+- **Evaluation receipts and the two-axis audit.** `ket eval record` stores a
+  `ket.evaluation/v1` receipt (a verifier's `pass`/`fail`/`inconclusive` on
+  one node) wrapped in a non-attacking `score` node, and projects that node
+  to SQL like any other DAG write. `ket dag audit` reports, per node, its
+  `standing` (the `ket.labelling/v1` label over the same view) and its
+  `warrant` under a read-time `ket.warrant-policy/v1` (`ket.audit/v1`);
+  `--compare-policy` diffs two policies over one graph (`ket.audit-diff/v1`).
+  A policy may promote fresh failures of chosen verifier classes to attacks;
+  with none promoted, `standing` equals the labeller's label. A receipt is
+  bound to the node named inside it: a wrapper node whose `meta` names
+  another node is reported `invalid` and confers nothing. The verifier class
+  (`mechanical`, `human`, `model`) is self-declared by whoever records the
+  receipt and is not authenticated. Also the MCP tools `ket_eval_record` and
+  `ket_dag_audit`. Contract: `docs/evaluation-contract.md`.
 - **`ket dag label` and `ket dag consistent`.** Whole-view status for every
   node from typed edges alone: `out` when a refutation in the view stands or
   a `grounds`/`derives` parent is out, `in` when all support is in and every

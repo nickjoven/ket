@@ -80,7 +80,7 @@ pub enum LabelError {
     RootNotFound(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Label {
     In,
@@ -115,6 +115,7 @@ impl SupportRule {
 /// The reading rules a labelling is computed under. Not part of any node:
 /// recorded in each report with the content address of its canonical bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub support: SupportRule,
     /// Agents whose `refutes` links are not counted as attacks.
@@ -245,6 +246,10 @@ impl World {
     pub fn cids(&self) -> impl Iterator<Item = &str> {
         self.nodes.keys().map(String::as_str)
     }
+
+    pub(crate) fn nodes(&self) -> &BTreeMap<String, DagNode> {
+        &self.nodes
+    }
 }
 
 /// What one node's status depends on, inside its world.
@@ -269,6 +274,19 @@ pub struct Labelling {
 
 impl Labelling {
     pub fn of(world: &World, policy: &Policy) -> Labelling {
+        Self::of_with_virtual_attacks(world, policy, &BTreeMap::new())
+    }
+
+    /// Grounded labelling with optional virtual attackers injected at read time.
+    ///
+    /// Each entry `target_cid -> {attacker_id, ...}` represents one or more
+    /// standing (`in`) read-time defeats (for example, promoted mechanical
+    /// evaluation failures). Passing an empty map is identical to `of()`.
+    pub(crate) fn of_with_virtual_attacks(
+        world: &World,
+        policy: &Policy,
+        virtual_attackers: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Labelling {
         let mut deps: BTreeMap<String, Deps> = world
             .nodes
             .keys()
@@ -336,7 +354,16 @@ impl Labelling {
         };
         let mut tally: BTreeMap<&str, Tally> = deps
             .keys()
-            .map(|c| (c.as_str(), Tally::default()))
+            .map(|c| {
+                let mut t = Tally::default();
+                if virtual_attackers
+                    .get(c.as_str())
+                    .is_some_and(|set| !set.is_empty())
+                {
+                    t.attacker_in = true;
+                }
+                (c.as_str(), t)
+            })
             .collect();
         let mut labels: BTreeMap<String, Label> = BTreeMap::new();
         let mut queue: VecDeque<&str> = VecDeque::new();
@@ -428,6 +455,36 @@ impl Labelling {
     fn label(&self, cid: &str) -> Option<Label> {
         self.labels.get(cid).copied()
     }
+
+    pub(crate) fn label_str(&self, cid: &str) -> Option<Label> {
+        self.labels.get(cid).copied()
+    }
+
+    pub(crate) fn node_label(&self, cid: &str, node: &DagNode) -> NodeLabel {
+        let label = self.labels[cid];
+        let deps = &self.deps[cid];
+        let with = |set: &BTreeSet<String>, want: &[Label]| -> Vec<String> {
+            set.iter()
+                .filter(|c| want.contains(&self.labels[*c]))
+                .cloned()
+                .collect()
+        };
+        let mut unsettled = with(&deps.support, &[Label::Contested, Label::Unknown]);
+        unsettled.extend(with(&deps.attackers, &[Label::Contested, Label::Unknown]));
+        unsettled.sort();
+        NodeLabel {
+            cid: cid.to_string(),
+            label,
+            output_cid: node.output_cid.as_str().to_string(),
+            support_total: deps.support.len() + deps.support_missing.len(),
+            support_out: with(&deps.support, &[Label::Out]),
+            support_missing: deps.support_missing.iter().cloned().collect(),
+            attackers: deps.attackers.iter().cloned().collect(),
+            attackers_in: with(&deps.attackers, &[Label::In]),
+            attackers_ignored: deps.attackers_ignored.iter().cloned().collect(),
+            unsettled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -493,7 +550,7 @@ impl LabelReport {
     }
 }
 
-fn claim_label(labels: impl Iterator<Item = Label>) -> Label {
+pub(crate) fn claim_label(labels: impl Iterator<Item = Label>) -> Label {
     let all: BTreeSet<Label> = labels.collect();
     if all.contains(&Label::In) {
         Label::In
