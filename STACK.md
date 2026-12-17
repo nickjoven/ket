@@ -36,8 +36,8 @@ Two tags are the whole interface. Every consumer pins one or both.
 
 | Repo     | Tag      | Commit    | Pinned by                                  |
 |----------|----------|-----------|--------------------------------------------|
-| ket      | `v0.2.0` | `3530ad5` | canon.d, k-stack, catbus, harmonics-seed   |
-| canon.d  | `v0.1.0` | `0a18a32` | k-stack, harmonics-seed                     |
+| ket      | `v0.2.0` | `d6abbf4` | canon.d, k-stack, catbus, harmonics-seed   |
+| canon.d  | `v0.1.0` | `93f846f` | k-stack, harmonics-seed                     |
 
 All consumers use the single canonical source URL
 `https://github.com/nickjoven/ket.git` and pin with `tag = "v0.2.0"` — not a
